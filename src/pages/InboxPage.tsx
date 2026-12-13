@@ -1,0 +1,1066 @@
+import { useMemo, useRef, useState } from 'react';
+import {
+  AlertOctagon,
+  Check,
+  CheckCheck,
+  Clock,
+  Inbox,
+  Languages,
+  Lock,
+  Mail,
+  PanelRightClose,
+  PanelRightOpen,
+  Paperclip,
+  Plus,
+  Search,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Star,
+  UserCheck,
+  UserX,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  useAddContactNoteMutation,
+  useAgentsQuery,
+  useContactsQuery,
+  useConversationsQuery,
+  useSendMessageMutation,
+  useSimulateReplyMutation,
+  useUpdateContactTagsMutation,
+  useUpdateConversationMutation,
+} from '@/hooks/useQueries';
+import { useAppStore } from '@/store/useAppStore';
+import { ChannelType, Conversation, ConversationStatus, Message } from '@/types';
+import { Avatar } from '@/components/ui/avatar';
+import { Button } from '@/components/ui/button';
+import { Input, Textarea } from '@/components/ui/input';
+import { EmptyState } from '@/components/ui/status-indicator';
+import { CHANNEL_META, ChannelIcon } from '@/components/shared/ChannelMark';
+import { cn, formatRelativeTime, formatTime } from '@/lib/utils';
+
+type InboxCategory =
+  | 'all'
+  | 'unread'
+  | 'mine'
+  | 'unassigned'
+  | 'pending'
+  | 'resolved'
+  | 'important'
+  | 'spam';
+
+const QUICK_REPLIES = [
+  {
+    title: 'Shipping Carrier Check',
+    body: 'Thanks for checking in! I am reviewing the live carrier manifest right now and will confirm the exact dispatch scan in a moment.',
+  },
+  {
+    title: 'Hardware Reset Steps',
+    body: 'Please hold the rear reset button for 8 full seconds until the indicator pulses white twice, then reopen the mobile pairing screen.',
+  },
+  {
+    title: 'Invoice Reissued',
+    body: 'Your updated invoice with the requested tax registration details has been reissued and sent to your billing email.',
+  },
+];
+
+const TEAMS = [
+  'Customer Operations',
+  'VIP Concierge',
+  'Technical Support',
+  'Returns & Billing',
+];
+
+export function InboxPage() {
+  const {
+    selectedConversationId,
+    setSelectedConversationId,
+    currentUser,
+    pushToast,
+  } = useAppStore();
+
+  const { data: conversations = [] } = useConversationsQuery();
+  const { data: contacts = [] } = useContactsQuery();
+  const { data: agents = [] } = useAgentsQuery();
+
+  const sendMessage = useSendMessageMutation();
+  const simulateReply = useSimulateReplyMutation();
+  const updateConversation = useUpdateConversationMutation();
+  const addNote = useAddContactNoteMutation();
+  const updateTags = useUpdateContactTagsMutation();
+
+  const [category, setCategory] = useState<InboxCategory>('all');
+  const [channelFilter, setChannelFilter] = useState<ChannelType | 'all'>('all');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
+  const [draftText, setDraftText] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<Message['attachment'] | null>(null);
+  const [showQuickReplies, setShowQuickReplies] = useState(false);
+  const [showCustomerPanel, setShowCustomerPanel] = useState(true);
+  const [showTranslation, setShowTranslation] = useState<Record<string, boolean>>({});
+  const [newNoteText, setNewNoteText] = useState('');
+  const [newLabelText, setNewLabelText] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const categoryCounts = useMemo(() => {
+    const nonSpam = conversations.filter((c) => !c.isSpam);
+    return {
+      all: nonSpam.length,
+      unread: nonSpam.filter((c) => c.unreadCount > 0).length,
+      mine: nonSpam.filter((c) => c.assignedAgentId === currentUser.id).length,
+      unassigned: nonSpam.filter((c) => !c.assignedAgentId).length,
+      pending: nonSpam.filter((c) => c.status === 'pending').length,
+      resolved: nonSpam.filter((c) => c.status === 'resolved').length,
+      important: nonSpam.filter((c) => c.important).length,
+      spam: conversations.filter((c) => c.isSpam).length,
+    };
+  }, [conversations, currentUser.id]);
+
+  const filteredConversations = useMemo(() => {
+    return conversations.filter((conv) => {
+      const contact = contacts.find((c) => c.id === conv.contactId);
+      let matchesCat = true;
+      if (category === 'spam') {
+        matchesCat = Boolean(conv.isSpam);
+      } else {
+        if (conv.isSpam) return false;
+        if (category === 'unread') matchesCat = conv.unreadCount > 0;
+        else if (category === 'mine') matchesCat = conv.assignedAgentId === currentUser.id;
+        else if (category === 'unassigned') matchesCat = !conv.assignedAgentId;
+        else if (category === 'pending') matchesCat = conv.status === 'pending';
+        else if (category === 'resolved') matchesCat = conv.status === 'resolved';
+        else if (category === 'important') matchesCat = Boolean(conv.important);
+      }
+
+      const matchesChannel = channelFilter === 'all' || conv.channel === channelFilter;
+      const q = searchTerm.toLowerCase();
+      const matchesSearch =
+        !q ||
+        conv.subject.toLowerCase().includes(q) ||
+        conv.lastMessagePreview.toLowerCase().includes(q) ||
+        (contact?.name.toLowerCase().includes(q) ?? false);
+
+      return matchesCat && matchesChannel && matchesSearch;
+    });
+  }, [conversations, contacts, category, channelFilter, searchTerm, currentUser.id]);
+
+  const activeConversation =
+    conversations.find((c) => c.id === selectedConversationId) ??
+    filteredConversations[0] ??
+    conversations[0];
+
+  const activeContact = contacts.find((c) => c.id === activeConversation?.contactId);
+  const contactHistory = useMemo(
+    () =>
+      conversations.filter(
+        (c) => c.contactId === activeContact?.id && c.id !== activeConversation?.id
+      ),
+    [conversations, activeContact?.id, activeConversation?.id]
+  );
+
+  const aiSuggestions = useMemo(() => {
+    if (!activeConversation || !activeContact) return [];
+    const first = activeContact.name.split(' ')[0];
+    if (activeConversation.channel === 'whatsapp') {
+      return [
+        `Hi ${first}, carton #4 is scheduled on today's afternoon dispatch wave.`,
+        `I am checking with Chicago dispatch and will share the live tracking URL shortly.`,
+      ];
+    }
+    if (activeConversation.channel === 'instagram') {
+      return [
+        `Hold the rear reset key for 8 full seconds until the LED flashes white twice.`,
+        `Happy to walk you through Bluetooth pairing right here, ${first}.`,
+      ];
+    }
+    return [
+      `Hi ${first}, thank you for reaching out — I am checking your order record now.`,
+      `I have escalated this for immediate verification and will update you shortly.`,
+    ];
+  }, [activeConversation, activeContact]);
+
+  const handleSend = async () => {
+    if (!activeConversation || (!draftText.trim() && !pendingAttachment)) return;
+    const text = draftText.trim();
+    const attachment = pendingAttachment ?? undefined;
+    setDraftText('');
+    setPendingAttachment(null);
+    await sendMessage.mutateAsync({
+      conversationId: activeConversation.id,
+      content: text,
+      senderName: currentUser.name,
+      senderAvatar: currentUser.avatarUrl,
+      isInternalNote: composerMode === 'note',
+      attachment,
+    });
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isImage = file.type.startsWith('image/');
+    const sizeKb = Math.max(1, Math.round(file.size / 1024));
+    setPendingAttachment({
+      name: file.name,
+      size: `${sizeKb} KB`,
+      type: isImage ? 'image' : 'pdf',
+    });
+    e.target.value = '';
+  };
+
+  const handleAddLabel = async () => {
+    if (!activeConversation || !newLabelText.trim()) return;
+    const label = newLabelText.trim();
+    if (!activeConversation.tags.includes(label)) {
+      await updateConversation.mutateAsync({
+        conversationId: activeConversation.id,
+        tags: [...activeConversation.tags, label],
+      });
+    }
+    if (activeContact && !activeContact.tags.includes(label)) {
+      await updateTags.mutateAsync({
+        contactId: activeContact.id,
+        tags: [...activeContact.tags, label],
+      });
+    }
+    setNewLabelText('');
+  };
+
+  const handleRemoveLabel = async (label: string) => {
+    if (!activeConversation) return;
+    await updateConversation.mutateAsync({
+      conversationId: activeConversation.id,
+      tags: activeConversation.tags.filter((t) => t !== label),
+    });
+  };
+
+  const categoriesList: Array<{
+    id: InboxCategory;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'all', label: 'All Conversations', icon: Inbox },
+    { id: 'unread', label: 'Unread', icon: Mail },
+    { id: 'mine', label: 'Assigned to Me', icon: UserCheck },
+    { id: 'unassigned', label: 'Unassigned', icon: UserX },
+    { id: 'pending', label: 'Pending', icon: Clock },
+    { id: 'resolved', label: 'Resolved', icon: Check },
+    { id: 'important', label: 'Important', icon: Star },
+    { id: 'spam', label: 'Spam', icon: ShieldAlert },
+  ];
+
+  return (
+    <div className="h-[calc(100vh-3.5rem)] flex flex-col lg:flex-row bg-white dark:bg-slate-950 overflow-hidden">
+      {/* COLUMN 1: Left Sidebar — Inbox Categories & Channel Filters */}
+      <aside className="hidden md:flex w-[216px] shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex-col overflow-y-auto p-3 space-y-5">
+        <div>
+          <p className="px-2 mb-1.5 text-[11px] font-semibold text-slate-400">
+            Inbox Views
+          </p>
+          <div className="space-y-0.5">
+            {categoriesList.map((item) => {
+              const Icon = item.icon;
+              const active = category === item.id;
+              const count = categoryCounts[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setCategory(item.id)}
+                  className={cn(
+                    'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
+                    active
+                      ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-800 dark:text-blue-300'
+                      : 'text-slate-600 hover:bg-white/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-100'
+                  )}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800">
+          <p className="px-2 mb-1.5 text-[11px] font-semibold text-slate-400">
+            Filter by Channel
+          </p>
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => setChannelFilter('all')}
+              className={cn(
+                'w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer',
+                channelFilter === 'all'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                  : 'text-slate-600 hover:bg-white/70 dark:text-slate-400'
+              )}
+            >
+              <span>All Channels</span>
+            </button>
+            {(Object.keys(CHANNEL_META) as ChannelType[]).map((ch) => (
+              <button
+                key={ch}
+                type="button"
+                onClick={() => setChannelFilter(ch)}
+                className={cn(
+                  'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer',
+                  channelFilter === ch
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                    : 'text-slate-600 hover:bg-white/70 dark:text-slate-400'
+                )}
+              >
+                <ChannelIcon channel={ch} className="h-3.5 w-3.5" />
+                <span className="truncate">{CHANNEL_META[ch].label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </aside>
+
+      {/* COLUMN 2: Middle Panel — Conversation List */}
+      <section className="w-full lg:w-[310px] xl:w-[330px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col max-h-[36vh] lg:max-h-none">
+        <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
+          <div className="relative">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <Input
+              className="pl-9 h-9 text-xs"
+              placeholder="Search conversations..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+          {/* Mobile Category & Channel Quick Controls */}
+          <div className="flex md:hidden items-center gap-2">
+            <select
+              aria-label="Inbox view"
+              value={category}
+              onChange={(e) => setCategory(e.target.value as InboxCategory)}
+              className="flex-1 h-8 rounded-md border border-slate-200 bg-white px-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+            >
+              {categoriesList.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label} ({categoryCounts[c.id]})
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Channel filter"
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value as ChannelType | 'all')}
+              className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+            >
+              <option value="all">All</option>
+              {(Object.keys(CHANNEL_META) as ChannelType[]).map((ch) => (
+                <option key={ch} value={ch}>
+                  {CHANNEL_META[ch].label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+          {filteredConversations.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                icon={Inbox}
+                title="Queue is clear"
+                description="No conversations match the selected inbox filter."
+              />
+            </div>
+          ) : (
+            filteredConversations.map((conv) => {
+              const contact = contacts.find((c) => c.id === conv.contactId);
+              const isSelected = activeConversation?.id === conv.id;
+              return (
+                <div
+                  key={conv.id}
+                  onClick={() => {
+                    setSelectedConversationId(conv.id);
+                    if (conv.unreadCount > 0) {
+                      updateConversation.mutate({ conversationId: conv.id });
+                    }
+                  }}
+                  className={cn(
+                    'w-full px-3.5 py-3 text-left transition-colors flex items-start gap-3 cursor-pointer',
+                    isSelected
+                      ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
+                  )}
+                >
+                  <Avatar
+                    src={contact?.avatarUrl}
+                    name={contact?.name ?? 'Visitor'}
+                    size="sm"
+                    className="mt-0.5"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {contact?.name ?? 'Unknown Contact'}
+                      </span>
+                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                        {formatRelativeTime(conv.lastMessageAt)}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <ChannelIcon channel={conv.channel} className="h-3 w-3" />
+                      <span>{CHANNEL_META[conv.channel].shortLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={cn(
+                          'capitalize font-medium',
+                          conv.priority === 'urgent'
+                            ? 'text-red-600 dark:text-red-400'
+                            : conv.priority === 'high'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : ''
+                        )}
+                      >
+                        {conv.priority}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{conv.subject}</span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                        {conv.lastMessagePreview}
+                      </p>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {conv.important && (
+                          <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                        )}
+                        {conv.unreadCount > 0 && (
+                          <span className="flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-blue-600 text-[10px] font-mono font-semibold text-white tabular-nums">
+                            {conv.unreadCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {/* COLUMN 3: Right Panel — Chat Thread & Customer Information */}
+      {activeConversation ? (
+        <div className="flex-1 flex min-w-0 overflow-hidden">
+          <section className="flex-1 flex flex-col min-w-0 bg-slate-50/50 dark:bg-slate-950">
+            {/* Thread Header & Controls */}
+            <div className="px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Avatar
+                  src={activeContact?.avatarUrl}
+                  name={activeContact?.name ?? 'Customer'}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {activeContact?.name}
+                    </h3>
+                    <span className="text-xs text-slate-400" aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                      <ChannelIcon channel={activeConversation.channel} className="h-3.5 w-3.5" />
+                      {CHANNEL_META[activeConversation.channel].label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {activeConversation.subject}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => simulateReply.mutate(activeConversation.id)}
+                  disabled={simulateReply.isPending}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  Simulate
+                </Button>
+
+                {/* Important Star Toggle */}
+                <Button
+                  variant="outline"
+                  size="icon"
+                  title={activeConversation.important ? 'Unmark important' : 'Mark important'}
+                  aria-label="Toggle important"
+                  onClick={() => {
+                    updateConversation.mutate({
+                      conversationId: activeConversation.id,
+                      important: !activeConversation.important,
+                    });
+                    pushToast({
+                      title: activeConversation.important ? 'Removed from Important' : 'Marked as Important',
+                    });
+                  }}
+                >
+                  <Star
+                    className={cn(
+                      'h-4 w-4',
+                      activeConversation.important ? 'fill-amber-400 text-amber-500' : 'text-slate-400'
+                    )}
+                  />
+                </Button>
+
+                {/* Spam Toggle */}
+                <Button
+                  variant="outline"
+                  size="icon"
+                  title={activeConversation.isSpam ? 'Not spam' : 'Report spam'}
+                  aria-label="Toggle spam"
+                  onClick={() => {
+                    updateConversation.mutate({
+                      conversationId: activeConversation.id,
+                      isSpam: !activeConversation.isSpam,
+                    });
+                    pushToast({
+                      title: activeConversation.isSpam ? 'Restored from Spam' : 'Moved to Spam',
+                    });
+                  }}
+                >
+                  <AlertOctagon
+                    className={cn(
+                      'h-4 w-4',
+                      activeConversation.isSpam ? 'text-red-600' : 'text-slate-400'
+                    )}
+                  />
+                </Button>
+
+                {/* Assign Agent */}
+                <div className="flex items-center gap-1">
+                  <UserCheck className="h-3.5 w-3.5 text-slate-400 hidden sm:block" />
+                  <select
+                    aria-label="Assign agent"
+                    value={activeConversation.assignedAgentId ?? ''}
+                    onChange={(e) => {
+                      updateConversation.mutate({
+                        conversationId: activeConversation.id,
+                        assignedAgentId: e.target.value || null,
+                      });
+                      pushToast({ title: 'Conversation assignee updated' });
+                    }}
+                    className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <option value="">Unassigned</option>
+                    {agents.map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Transfer Team */}
+                <select
+                  aria-label="Transfer to team"
+                  value={activeConversation.assignedTeam ?? 'Customer Operations'}
+                  onChange={(e) => {
+                    updateConversation.mutate({
+                      conversationId: activeConversation.id,
+                      assignedTeam: e.target.value,
+                    });
+                    pushToast({ title: `Transferred to ${e.target.value}` });
+                  }}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  {TEAMS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+
+                {/* Priority */}
+                <select
+                  aria-label="Conversation priority"
+                  value={activeConversation.priority}
+                  onChange={(e) =>
+                    updateConversation.mutate({
+                      conversationId: activeConversation.id,
+                      priority: e.target.value as Conversation['priority'],
+                    })
+                  }
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium capitalize text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <option value="low">Low</option>
+                  <option value="normal">Normal</option>
+                  <option value="high">High</option>
+                  <option value="urgent">Urgent</option>
+                </select>
+
+                {/* Status */}
+                <select
+                  aria-label="Conversation status"
+                  value={activeConversation.status}
+                  onChange={(e) =>
+                    updateConversation.mutate({
+                      conversationId: activeConversation.id,
+                      status: e.target.value as ConversationStatus,
+                    })
+                  }
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium capitalize text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <option value="open">Open</option>
+                  <option value="pending">Pending</option>
+                  <option value="snoozed">Snoozed</option>
+                  <option value="resolved">Resolved</option>
+                </select>
+
+                {/* Customer Info Toggle */}
+                <Button
+                  variant="outline"
+                  size="icon"
+                  title="Toggle customer info panel"
+                  aria-label="Toggle customer panel"
+                  onClick={() => setShowCustomerPanel((v) => !v)}
+                >
+                  {showCustomerPanel ? (
+                    <PanelRightClose className="h-4 w-4" />
+                  ) : (
+                    <PanelRightOpen className="h-4 w-4" />
+                  )}
+                </Button>
+              </div>
+            </div>
+
+            {/* Messages Stream */}
+            <div className="flex-1 overflow-y-auto p-4 lg:p-5 space-y-4">
+              {activeConversation.messages.map((msg) => {
+                const isAgent = msg.senderType === 'agent';
+                const showTranslated = showTranslation[msg.id];
+                return (
+                  <div
+                    key={msg.id}
+                    className={cn(
+                      'flex gap-2.5 max-w-2xl',
+                      isAgent ? 'ml-auto flex-row-reverse' : 'mr-auto'
+                    )}
+                  >
+                    <Avatar src={msg.senderAvatar} name={msg.senderName} size="xs" className="mt-1" />
+                    <div className={cn('space-y-1', isAgent ? 'items-end flex flex-col' : '')}>
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          {msg.senderName}
+                        </span>
+                        {msg.isInternalNote && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-medium">
+                              <Lock className="h-3 w-3" /> Internal Note
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{formatTime(msg.createdAt)}</span>
+                      </div>
+
+                      <div
+                        className={cn(
+                          'rounded-xl px-3.5 py-2.5 text-sm leading-relaxed border',
+                          msg.isInternalNote
+                            ? 'bg-amber-50 border-amber-200 text-amber-950 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-100'
+                            : isAgent
+                            ? 'bg-blue-600 border-blue-600 text-white'
+                            : 'bg-white border-slate-200 text-slate-800 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-100'
+                        )}
+                      >
+                        {msg.content && (
+                          <p>{showTranslated && msg.translatedText ? msg.translatedText : msg.content}</p>
+                        )}
+                        {msg.attachment && (
+                          <div className="mt-2 flex items-center gap-2 rounded-lg bg-black/10 dark:bg-white/10 px-2.5 py-1.5 text-xs">
+                            <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                            <span className="font-medium truncate">{msg.attachment.name}</span>
+                            <span className="opacity-75 tabular-nums">{msg.attachment.size}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Message Delivery Status & Translation Toggle */}
+                      <div className="flex items-center gap-3 text-[11px]">
+                        {isAgent && !msg.isInternalNote && msg.deliveryStatus && (
+                          <span className="inline-flex items-center gap-1 text-slate-400">
+                            {msg.deliveryStatus === 'read' ? (
+                              <CheckCheck className="h-3 w-3 text-blue-500" />
+                            ) : msg.deliveryStatus === 'delivered' ? (
+                              <CheckCheck className="h-3 w-3" />
+                            ) : (
+                              <Check className="h-3 w-3" />
+                            )}
+                            <span className="capitalize">{msg.deliveryStatus}</span>
+                          </span>
+                        )}
+                        {msg.translatedText && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowTranslation((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                            }
+                            className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                          >
+                            <Languages className="h-3 w-3" />
+                            {showTranslated ? 'Show original' : 'Translate to English'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* AI Reply Suggestions Bar */}
+            {aiSuggestions.length > 0 && (
+              <div className="px-3.5 py-2 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 overflow-x-auto">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 shrink-0">
+                  <Sparkles className="h-3 w-3" /> AI Suggestions:
+                </span>
+                {aiSuggestions.map((sug, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => {
+                      setComposerMode('reply');
+                      setDraftText(sug);
+                    }}
+                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-300 hover:border-blue-500 truncate max-w-[260px] shrink-0 cursor-pointer"
+                  >
+                    {sug}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Message Composer */}
+            <div className="p-3.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setComposerMode('reply')}
+                    className={cn(
+                      'px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer',
+                      composerMode === 'reply'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
+                    )}
+                  >
+                    Reply to {CHANNEL_META[activeConversation.channel].shortLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setComposerMode('note')}
+                    className={cn(
+                      'px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer',
+                      composerMode === 'note'
+                        ? 'bg-amber-100 text-amber-950 shadow-sm dark:bg-amber-900/60 dark:text-amber-100'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
+                    )}
+                  >
+                    Internal Note
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 relative">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Paperclip className="h-3.5 w-3.5" />
+                    Attach
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowQuickReplies(!showQuickReplies)}
+                  >
+                    Quick Replies
+                  </Button>
+                  {showQuickReplies && (
+                    <div className="absolute bottom-10 right-0 z-20 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-800 dark:bg-slate-900">
+                      <p className="px-2 py-1 text-[11px] font-medium text-slate-400">
+                        Quick Replies
+                      </p>
+                      {QUICK_REPLIES.map((tpl) => (
+                        <button
+                          key={tpl.title}
+                          type="button"
+                          onClick={() => {
+                            setDraftText(tpl.body);
+                            setShowQuickReplies(false);
+                          }}
+                          className="w-full text-left px-2 py-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            {tpl.title}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">{tpl.body}</p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {pendingAttachment && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+                  <span className="flex items-center gap-2 truncate">
+                    <Paperclip className="h-3.5 w-3.5 text-blue-600" />
+                    <span className="font-medium truncate">{pendingAttachment.name}</span>
+                    <span className="text-slate-400">{pendingAttachment.size}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingAttachment(null)}
+                    aria-label="Remove attachment"
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="flex gap-2 items-end">
+                <Textarea
+                  rows={2}
+                  value={draftText}
+                  onChange={(e) => setDraftText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSend();
+                    }
+                  }}
+                  placeholder={
+                    composerMode === 'note'
+                      ? 'Write an internal team note (hidden from customer)...'
+                      : `Reply to ${activeContact?.name ?? 'customer'} via ${CHANNEL_META[activeConversation.channel].label}...`
+                  }
+                  className={cn(
+                    'min-h-[60px] resize-none',
+                    composerMode === 'note' &&
+                      'bg-amber-50/50 border-amber-200 dark:bg-amber-950/20 dark:border-amber-900/60'
+                  )}
+                />
+                <Button
+                  type="button"
+                  onClick={handleSend}
+                  disabled={(!draftText.trim() && !pendingAttachment) || sendMessage.isPending}
+                  className="h-10 px-4 shrink-0"
+                >
+                  <Send className="h-4 w-4" />
+                  Send
+                </Button>
+              </div>
+            </div>
+          </section>
+
+          {/* Customer Profile & Conversation History Panel */}
+          {showCustomerPanel && activeContact && (
+            <aside className="hidden xl:flex w-[300px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-col overflow-y-auto">
+              <div className="p-5 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-3">
+                  <Avatar src={activeContact.avatarUrl} name={activeContact.name} size="md" />
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {activeContact.name}
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {activeContact.company ?? activeContact.location}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <p className="text-slate-400">Lifecycle</p>
+                    <p className="mt-0.5 font-medium text-slate-800 dark:text-slate-200">
+                      {activeContact.lifecycleStage}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400">Lifetime Value</p>
+                    <p className="mt-0.5 font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                      ${activeContact.lifetimeValue.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="col-span-2">
+                    <p className="text-slate-400">Email & Phone</p>
+                    <p className="mt-0.5 text-slate-700 dark:text-slate-300 truncate">
+                      {activeContact.email}
+                    </p>
+                    <p className="text-slate-500 font-mono text-[11px]">{activeContact.phone}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Linked Channel Identities */}
+              <div className="p-5 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+                <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Connected Channels
+                </h5>
+                {activeContact.identities.map((idn) => (
+                  <div
+                    key={`${idn.channel}-${idn.handle}`}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="flex items-center gap-2 text-slate-700 dark:text-slate-300 truncate">
+                      <ChannelIcon channel={idn.channel} className="h-3.5 w-3.5" />
+                      <span className="truncate">{idn.handle}</span>
+                    </span>
+                    {idn.verified && (
+                      <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Labels */}
+              <div className="p-5 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+                <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Labels
+                </h5>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeConversation.tags.map((label) => (
+                    <span
+                      key={label}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {label}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveLabel(label)}
+                        aria-label={`Remove ${label}`}
+                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  <Input
+                    className="h-8 text-xs"
+                    placeholder="Add label..."
+                    value={newLabelText}
+                    onChange={(e) => setNewLabelText(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleAddLabel()}
+                  />
+                  <Button type="button" size="sm" variant="outline" onClick={handleAddLabel}>
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+
+              {/* Conversation History */}
+              <div className="p-5 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+                <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Conversation History ({activeContact.totalConversations})
+                </h5>
+                {contactHistory.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No other recent threads recorded in this view.
+                  </p>
+                ) : (
+                  contactHistory.map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => setSelectedConversationId(h.id)}
+                      className="w-full text-left rounded-lg border border-slate-200 p-2.5 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50 cursor-pointer"
+                    >
+                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {h.subject}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500 capitalize">
+                        {CHANNEL_META[h.channel].label} · {h.status} · {formatRelativeTime(h.lastMessageAt)}
+                      </p>
+                    </button>
+                  ))
+                )}
+              </div>
+
+              {/* CRM Notes */}
+              <div className="p-5 space-y-3">
+                <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Customer Notes
+                </h5>
+                <div className="space-y-2">
+                  <Textarea
+                    rows={2}
+                    className="text-xs min-h-[56px]"
+                    placeholder="Log a private CRM note..."
+                    value={newNoteText}
+                    onChange={(e) => setNewNoteText(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="w-full"
+                    disabled={!newNoteText.trim()}
+                    onClick={async () => {
+                      if (!newNoteText.trim()) return;
+                      await addNote.mutateAsync({
+                        contactId: activeContact.id,
+                        authorName: currentUser.name,
+                        content: newNoteText.trim(),
+                      });
+                      setNewNoteText('');
+                      pushToast({ title: 'CRM note saved', variant: 'success' });
+                    }}
+                  >
+                    Save Note
+                  </Button>
+                </div>
+                <div className="space-y-2">
+                  {activeContact.notes.map((note) => (
+                    <div
+                      key={note.id}
+                      className="rounded-lg border border-slate-200/80 bg-slate-50 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-950"
+                    >
+                      <p className="text-slate-700 dark:text-slate-300">{note.content}</p>
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        {note.authorName} · {formatRelativeTime(note.createdAt)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </aside>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 flex items-center justify-center p-8 text-sm text-slate-500">
+          Select a conversation from the queue to inspect messages.
+        </div>
+      )}
+    </div>
+  );
+}

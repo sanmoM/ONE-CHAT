@@ -1,0 +1,380 @@
+export type ChannelType =
+  | 'whatsapp'
+  | 'instagram'
+  | 'facebook'
+  | 'telegram'
+  | 'tiktok'
+  | 'linkedin'
+  | 'webchat';
+
+export type ConversationStatus = 'open' | 'pending' | 'resolved' | 'snoozed';
+
+export type AgentRole =
+  | 'Workspace Owner'
+  | 'Admin'
+  | 'Manager'
+  | 'Supervisor'
+  | 'Agent'
+  | 'Analyst';
+
+export type AgentAvailability = 'online' | 'away' | 'offline';
+
+export type NavSection =
+  | 'dashboard'
+  | 'inbox'
+  | 'channels'
+  | 'contacts'
+  | 'automation'
+  | 'analytics'
+  | 'ai-assistant'
+  | 'team'
+  | 'widget'
+  | 'billing'
+  | 'settings';
+
+export type AuthScreenMode =
+  | 'login'
+  | 'register'
+  | 'forgot-password'
+  | 'verify-otp'
+  | 'reset-password'
+  | 'two-factor';
+
+export interface Workspace {
+  id: string;
+  name: string;
+  slug: string;
+  industry: string;
+  timezone: string;
+  plan: 'Starter' | 'Growth' | 'Scale';
+  memberCount: number;
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  email: string;
+  role: AgentRole;
+  team: string;
+  availability: AgentAvailability;
+  avatarUrl?: string;
+  activeChats: number;
+  maxChats: number;
+  autoAssignEnabled?: boolean;
+  avgResponseMinutes: number;
+  csatScore: number;
+  permissions: string[];
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  description: string;
+  routingStrategy: 'Round Robin' | 'Load Balanced' | 'Manual';
+  slaMinutes: number;
+  memberIds: string[];
+}
+
+export interface ChannelAccount {
+  id: string;
+  type: ChannelType;
+  name: string;
+  handle: string;
+  status: 'connected' | 'disconnected' | 'attention';
+  webhookHealthy: boolean;
+  inboundToday: number;
+  avgResponseTime: string;
+  connectedAt?: string;
+  autoAssignTeam?: string;
+  webhookUrl?: string;
+  oauthConnectedAs?: string;
+  apiRequirementNote?: string;
+  platformIdLabel?: string;
+  platformIdValue?: string;
+  businessAccountId?: string;
+  metaAppId?: string;
+  verifyTokenHint?: string;
+  oauthScopes?: string[];
+  webhookEvents?: string[];
+  lastWebhookTestAt?: string;
+  metaSuiteLinked?: boolean;
+}
+
+export interface ContactIdentity {
+  channel: ChannelType;
+  handle: string;
+  verified: boolean;
+}
+
+export interface ContactNote {
+  id: string;
+  authorName: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface ContactCustomField {
+  id: string;
+  key: string;
+  value: string;
+}
+
+export interface Contact {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  company?: string;
+  location: string;
+  lifecycleStage: 'Lead' | 'Customer' | 'VIP' | 'At Risk';
+  avatarUrl?: string;
+  tags: string[];
+  customFields: ContactCustomField[];
+  identities: ContactIdentity[];
+  notes: ContactNote[];
+  totalConversations: number;
+  lifetimeValue: number;
+  lastSeenAt: string;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  senderType: 'customer' | 'agent' | 'system' | 'ai';
+  senderName: string;
+  senderAvatar?: string;
+  content: string;
+  isInternalNote?: boolean;
+  deliveryStatus?: 'sent' | 'delivered' | 'read';
+  channel: ChannelType;
+  createdAt: string;
+  attachment?: {
+    name: string;
+    size: string;
+    type: 'image' | 'pdf' | 'order';
+  };
+  translatedText?: string;
+}
+
+export interface Conversation {
+  id: string;
+  contactId: string;
+  channel: ChannelType;
+  status: ConversationStatus;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  important?: boolean;
+  isSpam?: boolean;
+  assignedAgentId: string | null;
+  assignedTeam?: string;
+  subject: string;
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  unreadCount: number;
+  sentiment: 'Positive' | 'Neutral' | 'Negative';
+  tags: string[];
+  messages: Message[];
+}
+
+export interface ActiveSession {
+  id: string;
+  device: string;
+  location: string;
+  ipAddress: string;
+  lastActive: string;
+  current: boolean;
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  detail: string;
+  time: string;
+  read: boolean;
+  conversationId?: string;
+}
+
+export interface AutomationStep {
+  id: string;
+  kind: 'trigger' | 'condition' | 'action';
+  title: string;
+  detail: string;
+  field?: string;
+  operator?: string;
+  value?: string;
+}
+
+export interface AutomationWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  channelScope: ChannelType | 'all';
+  executionsCount: number;
+  lastTriggeredAt: string;
+  steps: AutomationStep[];
+}
+
+export interface AutomationExecution {
+  id: string;
+  workflowId: string;
+  workflowName: string;
+  contactName: string;
+  channel: ChannelType;
+  status: 'Executed' | 'Skipped' | 'Failed';
+  durationMs: number;
+  summary: string;
+  executedAt: string;
+}
+
+export interface AiKnowledgeItem {
+  id: string;
+  title: string;
+  category: string;
+  content: string;
+  updatedAt: string;
+}
+
+export interface AiSettings {
+  enabled: boolean;
+  tone: 'Professional' | 'Friendly' | 'Concise';
+  replySuggestions: boolean;
+  autoReplyEnabled: boolean;
+  autoSummary: boolean;
+  autoTranslate: boolean;
+  targetLanguage: string;
+  sentimentAlerts: boolean;
+  intentDetection: boolean;
+  humanHandoffEnabled: boolean;
+  handoffKeywords: string[];
+  handoffTeam: string;
+  confidenceThreshold: number;
+}
+
+export interface AiUsageMetrics {
+  creditsUsed: number;
+  creditsLimit: number;
+  repliesGenerated: number;
+  autoResolvedCount: number;
+  summariesGenerated: number;
+  avgTimeSavedSec: number;
+  dailyCredits: Array<{ date: string; credits: number; autoReplies: number }>;
+  intentBreakdown: Array<{ intent: string; count: number }>;
+}
+
+export interface BillingInvoiceLineItem {
+  label: string;
+  qty: number;
+  unitPrice: number;
+}
+
+export interface BillingInvoice {
+  id: string;
+  date: string;
+  description: string;
+  amount: number;
+  subtotal: number;
+  tax: number;
+  status: 'Paid' | 'Pending';
+  paymentLast4: string;
+  billingEmail: string;
+  lineItems: BillingInvoiceLineItem[];
+}
+
+export interface PaymentTransaction {
+  id: string;
+  date: string;
+  amount: number;
+  method: string;
+  status: 'Succeeded' | 'Refunded' | 'Failed';
+  invoiceId: string;
+}
+
+export interface SubscriptionState {
+  planId: 'Starter' | 'Growth' | 'Scale';
+  cadence: 'monthly' | 'annual';
+  status: 'Active' | 'Canceling';
+  renewsAt: string;
+  autoRenew: boolean;
+  cardBrand: string;
+  cardLast4: string;
+  cardExpiry: string;
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  name: string;
+  maskedPrefix: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+export interface WebhookEndpointConfig {
+  url: string;
+  events: string[];
+  enabled: boolean;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actor: string;
+  action: string;
+  target: string;
+  ipAddress: string;
+  timestamp: string;
+}
+
+export interface ChatWidgetConfig {
+  brandName: string;
+  logoMark: 'bubble' | 'spark' | 'shield' | 'bolt';
+  welcomeHeading: string;
+  welcomeSubtext: string;
+  accentColor: string;
+  position: 'bottom-right' | 'bottom-left';
+  requirePreChatEmail: boolean;
+  preChatFields: {
+    name: boolean;
+    email: boolean;
+    department: boolean;
+  };
+  showAgentAvatars: boolean;
+  offlineHeading: string;
+  offlineMessage: string;
+  language: string;
+  allowedDomains: string[];
+}
+
+export interface DashboardMetrics {
+  totalConversations: number;
+  openConversations: number;
+  unreadConversations: number;
+  resolvedConversations: number;
+  openDelta: string;
+  avgFirstResponseSec: number;
+  avgResolutionMin: number;
+  responseDelta: string;
+  resolutionRate: number;
+  resolutionDelta: string;
+  csatScore: number;
+  csatDelta: string;
+  dailyVolume: Array<{
+    date: string;
+    whatsapp: number;
+    instagram: number;
+    facebook: number;
+    webchat: number;
+    resolved: number;
+  }>;
+  responseTrend: Array<{
+    hour: string;
+    seconds: number;
+    slaTarget: number;
+  }>;
+  recentActivities: Array<{
+    id: string;
+    actor: string;
+    summary: string;
+    channel: ChannelType;
+    timestamp: string;
+  }>;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "RelayDesk",
+  "description": "Multi-channel social media chat management, unified inbox, CRM, AI assistant, and automation SaaS platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
