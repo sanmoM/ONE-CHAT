@@ -177,8 +177,6 @@ const metaPatchSchema = z.object({
 });
 
 export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: number) {
-  const defaultWorkspaceId = 'ws_acme';
-
   const handleWebhookVerify = async (req: Request, res: Response) => {
     const mode = typeof req.query['hub.mode'] === 'string' ? req.query['hub.mode'] : '';
     const token =
@@ -186,7 +184,8 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     const challenge =
       typeof req.query['hub.challenge'] === 'string' ? req.query['hub.challenge'] : '';
 
-    const cfg = await dataStore.getMessengerConfig(defaultWorkspaceId);
+    const targetWorkspaceId = await dataStore.resolveMessengerWorkspaceId(undefined, token);
+    const cfg = await dataStore.getMessengerConfig(targetWorkspaceId);
     const expectedToken = getActiveVerifyToken(cfg);
     const matched =
       mode === 'subscribe' &&
@@ -197,11 +196,11 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     const nowIso = new Date().toISOString();
 
     if (matched) {
-      await dataStore.updateMessengerConfig(defaultWorkspaceId, {
+      await dataStore.updateMessengerConfig(targetWorkspaceId, {
         verifiedAt: nowIso,
         disconnected: false,
       });
-      await dataStore.pushMessengerWebhookLog(defaultWorkspaceId, {
+      await dataStore.pushMessengerWebhookLog(targetWorkspaceId, {
         id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: 'verification',
         ok: true,
@@ -214,7 +213,7 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
       return res.status(200).type('text/plain').send(challenge);
     }
 
-    await dataStore.pushMessengerWebhookLog(defaultWorkspaceId, {
+    await dataStore.pushMessengerWebhookLog(targetWorkspaceId, {
       id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       kind: 'rejected',
       ok: false,
@@ -231,14 +230,17 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     const nowIso = new Date().toISOString();
     const rawBody = (req as Request & { rawBody?: Buffer }).rawBody ?? Buffer.from('');
     const signatureHeader = req.header('x-hub-signature-256');
-    const cfg = await dataStore.getMessengerConfig(defaultWorkspaceId);
+    const preBody = req.body as { entry?: Array<{ id?: string }> } | undefined;
+    const incomingPageId = preBody?.entry?.[0]?.id ? String(preBody.entry[0].id) : undefined;
+    const targetWorkspaceId = await dataStore.resolveMessengerWorkspaceId(incomingPageId);
+    const cfg = await dataStore.getMessengerConfig(targetWorkspaceId);
     const activeSecret = getActiveAppSecret(cfg);
 
     let signatureStatus: MessengerWebhookLogEntry['signatureStatus'] = 'unverified_no_app_secret';
     if (activeSecret) {
       const valid = verifyMetaSignature(rawBody, signatureHeader, activeSecret);
       if (!valid) {
-        await dataStore.pushMessengerWebhookLog(defaultWorkspaceId, {
+        await dataStore.pushMessengerWebhookLog(targetWorkspaceId, {
           id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           kind: 'rejected',
           ok: false,
@@ -297,17 +299,17 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
             ? String(ev.message.mid)
             : `mid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-          if (await dataStore.hasSeenMessengerMessage(defaultWorkspaceId, mid)) {
+          if (await dataStore.hasSeenMessengerMessage(targetWorkspaceId, mid)) {
             continue;
           }
-          await dataStore.markMessengerMessageSeen(defaultWorkspaceId, mid);
+          await dataStore.markMessengerMessageSeen(targetWorkspaceId, mid);
 
           const psid = isEcho ? recipientId : senderId;
           if (!psid) continue;
 
-          const contact = await dataStore.upsertMessengerContact(defaultWorkspaceId, psid, eventIso);
+          const contact = await dataStore.upsertMessengerContact(targetWorkspaceId, psid, eventIso);
           const conv = await dataStore.upsertMessengerConversation(
-            defaultWorkspaceId,
+            targetWorkspaceId,
             psid,
             contact,
             cfg.pageName,
@@ -345,13 +347,13 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
               : undefined,
           };
 
-          await dataStore.appendMessengerMessage(defaultWorkspaceId, conv.id, msg, {
+          await dataStore.appendMessengerMessage(targetWorkspaceId, conv.id, msg, {
             isEcho,
             incrementUnread: !isEcho,
           });
           if (!isEcho) inboundDelta += 1;
 
-          await dataStore.pushMessengerWebhookLog(defaultWorkspaceId, {
+          await dataStore.pushMessengerWebhookLog(targetWorkspaceId, {
             id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             kind: isEcho ? 'echo' : 'message',
             ok: true,
@@ -382,18 +384,18 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
               conversationId: conv.id,
             });
             if (pageToken && contact.name.startsWith('Messenger User ')) {
-              void enrichFacebookProfile(defaultWorkspaceId, psid, pageToken, io);
+              void enrichFacebookProfile(targetWorkspaceId, psid, pageToken, io);
             }
           }
         } else if (ev?.postback) {
           if (!senderId) continue;
           const contact = await dataStore.upsertMessengerContact(
-            defaultWorkspaceId,
+            targetWorkspaceId,
             senderId,
             eventIso
           );
           const conv = await dataStore.upsertMessengerConversation(
-            defaultWorkspaceId,
+            targetWorkspaceId,
             senderId,
             contact,
             cfg.pageName,
@@ -404,7 +406,7 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
           const content = `[Postback] ${title}`;
           const msgId = `pb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           await dataStore.appendMessengerMessage(
-            defaultWorkspaceId,
+            targetWorkspaceId,
             conv.id,
             {
               id: msgId,
@@ -420,7 +422,7 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
           );
           inboundDelta += 1;
 
-          await dataStore.pushMessengerWebhookLog(defaultWorkspaceId, {
+          await dataStore.pushMessengerWebhookLog(targetWorkspaceId, {
             id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             kind: 'postback',
             ok: true,
@@ -436,13 +438,13 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
         } else if (ev?.delivery) {
           if (senderId) {
             const convId = await dataStore.updateMessengerDeliveryStatus(
-              defaultWorkspaceId,
+              targetWorkspaceId,
               senderId,
               'delivered'
             );
             if (convId) io.emit('conversation:updated', { conversationId: convId });
           }
-          await dataStore.pushMessengerWebhookLog(defaultWorkspaceId, {
+          await dataStore.pushMessengerWebhookLog(targetWorkspaceId, {
             id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             kind: 'delivery',
             ok: true,
@@ -456,13 +458,13 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
         } else if (ev?.read) {
           if (senderId) {
             const convId = await dataStore.updateMessengerDeliveryStatus(
-              defaultWorkspaceId,
+              targetWorkspaceId,
               senderId,
               'read'
             );
             if (convId) io.emit('conversation:updated', { conversationId: convId });
           }
-          await dataStore.pushMessengerWebhookLog(defaultWorkspaceId, {
+          await dataStore.pushMessengerWebhookLog(targetWorkspaceId, {
             id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             kind: 'read',
             ok: true,
@@ -480,7 +482,7 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     if (inboundDelta > 0) {
       configPatch.inboundToday = cfg.inboundToday + inboundDelta;
     }
-    await dataStore.updateMessengerConfig(defaultWorkspaceId, configPatch);
+    await dataStore.updateMessengerConfig(targetWorkspaceId, configPatch);
 
     return res.status(200).type('text/plain').send('EVENT_RECEIVED');
   };

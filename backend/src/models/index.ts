@@ -7,7 +7,7 @@ const UserSchema = new Schema(
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true },
     role: { type: String, required: true, default: 'Workspace Owner' },
-    workspaceId: { type: String, required: true, default: 'ws_acme' },
+    workspaceId: { type: String, required: true, default: '' },
     twoFactorEnabled: { type: Boolean, default: false },
     avatarUrl: { type: String },
   },
@@ -291,8 +291,8 @@ const SubscriptionSchema = new Schema(
     renewsAt: { type: String, required: true },
     autoRenew: { type: Boolean, default: true },
     cardBrand: { type: String, default: 'Visa' },
-    cardLast4: { type: String, default: '4242' },
-    cardExpiry: { type: String, default: '09/2029' },
+    cardLast4: { type: String, default: '' },
+    cardExpiry: { type: String, default: '' },
   },
   { timestamps: true }
 );
@@ -307,8 +307,8 @@ const InvoiceSchema = new Schema(
     subtotal: { type: Number, required: true },
     tax: { type: Number, default: 0 },
     status: { type: String, enum: ['Paid', 'Pending'], default: 'Paid' },
-    paymentLast4: { type: String, default: '4242' },
-    billingEmail: { type: String, default: 'billing@northstar.co' },
+    paymentLast4: { type: String, default: '' },
+    billingEmail: { type: String, default: '' },
     lineItems: [{ label: String, qty: Number, unitPrice: Number }],
   },
   { timestamps: true }

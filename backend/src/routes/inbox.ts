@@ -72,30 +72,6 @@ export function createInboxRouter(io: SocketIOServer): Router {
     return res.json(updated);
   });
 
-  router.post('/conversations/:id/simulate', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-    const workspaceId = getWorkspaceId(req);
-    const convId = String(req.params.id);
-    const updated = await dataStore.simulateIncomingReply(workspaceId, convId);
-    if (!updated) {
-      return res.status(404).json({ message: 'Conversation not found or simulation unsupported for channel' });
-    }
-
-    const latestMsg = updated.messages[updated.messages.length - 1];
-    io.to(`workspace:${workspaceId}`).emit('message:created', {
-      conversationId: updated.id,
-      messageId: latestMsg?.id ?? '',
-    });
-    io.to(`workspace:${workspaceId}`).emit('notification:new', {
-      id: `notif_${latestMsg?.id ?? Date.now()}`,
-      title: `New ${updated.channel} reply`,
-      detail: updated.lastMessagePreview.slice(0, 90),
-      time: 'Just now',
-      conversationId: updated.id,
-    });
-
-    return res.json(updated);
-  });
-
   router.patch('/conversations/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
     const parsed = patchConversationSchema.safeParse(req.body);
     if (!parsed.success) {

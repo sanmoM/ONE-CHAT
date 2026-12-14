@@ -49,26 +49,69 @@ import type {
   WebhookEndpointConfig,
   Workspace,
 } from '../types';
-import {
-  SEED_AGENTS,
-  SEED_AI_SETTINGS,
-  SEED_AI_USAGE,
-  SEED_API_KEYS,
-  SEED_AUDIT_LOGS,
-  SEED_CHANNELS,
-  SEED_CONTACTS,
-  SEED_CONVERSATIONS,
-  SEED_EXECUTIONS,
-  SEED_INVOICES,
-  SEED_KNOWLEDGE_BASE,
-  SEED_PAYMENTS,
-  SEED_SUBSCRIPTION,
-  SEED_TEAMS,
-  SEED_WEBHOOK_CONFIG,
-  SEED_WIDGET_CONFIG,
-  SEED_WORKFLOWS,
-  SEED_WORKSPACES,
-} from './seedData';
+const DEFAULT_AI_SETTINGS: AiSettings = {
+  enabled: false,
+  tone: 'Professional',
+  replySuggestions: true,
+  autoReplyEnabled: false,
+  autoSummary: true,
+  autoTranslate: false,
+  targetLanguage: 'English',
+  sentimentAlerts: true,
+  intentDetection: true,
+  humanHandoffEnabled: true,
+  handoffKeywords: [],
+  handoffTeam: 'Customer Operations',
+  confidenceThreshold: 0.85,
+};
+
+const DEFAULT_AI_USAGE: AiUsageMetrics = {
+  creditsUsed: 0,
+  creditsLimit: 2000,
+  repliesGenerated: 0,
+  autoResolvedCount: 0,
+  summariesGenerated: 0,
+  avgTimeSavedSec: 0,
+  dailyCredits: [],
+  intentBreakdown: [],
+};
+
+const DEFAULT_SUBSCRIPTION: SubscriptionState = {
+  planId: 'Starter',
+  cadence: 'monthly',
+  status: 'Active',
+  renewsAt: '',
+  autoRenew: false,
+  cardBrand: '',
+  cardLast4: '',
+  cardExpiry: '',
+};
+
+const DEFAULT_WEBHOOK_CONFIG: WebhookEndpointConfig = {
+  url: '',
+  events: [],
+  enabled: false,
+};
+
+const DEFAULT_WIDGET_CONFIG: ChatWidgetConfig = {
+  brandName: 'Support Chat',
+  logoMark: 'bubble',
+  welcomeHeading: 'How can we help?',
+  welcomeSubtext: 'Send us a message and our team will reply shortly.',
+  accentColor: '#2563EB',
+  position: 'bottom-right',
+  requirePreChatEmail: false,
+  preChatFields: {
+    name: true,
+    email: true,
+    department: false,
+  },
+  showAgentAvatars: true,
+  offlineHeading: 'We are currently offline',
+  offlineMessage: 'Leave your details and we will get back to you by email.',
+  language: 'English',
+  allowedDomains: [],
+};
 
 export interface StoredUser {
   id: string;
@@ -127,47 +170,24 @@ const mem = {
   users: [] as StoredUser[],
   sessions: [] as StoredSession[],
   otps: new Map<string, { email: string; otpHash: string; verified: boolean; expiresAt: Date }>(),
-  workspaces: structuredClone(SEED_WORKSPACES) as Workspace[],
-  agents: structuredClone(SEED_AGENTS) as Array<Agent & { workspaceId: string }>,
-  teams: structuredClone(SEED_TEAMS) as Array<Team & { workspaceId: string }>,
-  channels: structuredClone(SEED_CHANNELS) as Array<ChannelAccount & { workspaceId: string }>,
-  contacts: structuredClone(SEED_CONTACTS) as Array<Contact & { workspaceId: string; psid?: string }>,
-  conversations: structuredClone(SEED_CONVERSATIONS) as Array<
-    Conversation & { workspaceId: string; psid?: string }
-  >,
-  workflows: structuredClone(SEED_WORKFLOWS) as Array<AutomationWorkflow & { workspaceId: string }>,
-  executions: structuredClone(SEED_EXECUTIONS) as Array<
-    AutomationExecution & { workspaceId: string }
-  >,
-  aiKnowledge: structuredClone(SEED_KNOWLEDGE_BASE) as Array<
-    AiKnowledgeItem & { workspaceId: string }
-  >,
-  aiSettings: new Map<string, AiSettings>([
-    ['ws_acme', structuredClone(SEED_AI_SETTINGS)],
-    ['ws_eu', structuredClone(SEED_AI_SETTINGS)],
-  ]),
-  aiUsage: new Map<string, AiUsageMetrics>([
-    ['ws_acme', structuredClone(SEED_AI_USAGE)],
-    ['ws_eu', structuredClone(SEED_AI_USAGE)],
-  ]),
-  subscriptions: new Map<string, SubscriptionState>([
-    ['ws_acme', structuredClone(SEED_SUBSCRIPTION)],
-    ['ws_eu', { ...structuredClone(SEED_SUBSCRIPTION), planId: 'Scale' }],
-  ]),
-  invoices: structuredClone(SEED_INVOICES) as Array<BillingInvoice & { workspaceId: string }>,
-  payments: structuredClone(SEED_PAYMENTS) as Array<PaymentTransaction & { workspaceId: string }>,
-  auditLogs: structuredClone(SEED_AUDIT_LOGS) as Array<AuditLogEntry & { workspaceId: string }>,
-  apiKeys: structuredClone(SEED_API_KEYS) as Array<
-    ApiKeyRecord & { workspaceId: string; keyHash: string }
-  >,
-  webhookConfigs: new Map<string, WebhookEndpointConfig>([
-    ['ws_acme', structuredClone(SEED_WEBHOOK_CONFIG)],
-    ['ws_eu', structuredClone(SEED_WEBHOOK_CONFIG)],
-  ]),
-  widgetConfigs: new Map<string, ChatWidgetConfig>([
-    ['ws_acme', structuredClone(SEED_WIDGET_CONFIG)],
-    ['ws_eu', { ...structuredClone(SEED_WIDGET_CONFIG), brandName: 'Northstar Europe' }],
-  ]),
+  workspaces: [] as Workspace[],
+  agents: [] as Array<Agent & { workspaceId: string }>,
+  teams: [] as Array<Team & { workspaceId: string }>,
+  channels: [] as Array<ChannelAccount & { workspaceId: string }>,
+  contacts: [] as Array<Contact & { workspaceId: string; psid?: string }>,
+  conversations: [] as Array<Conversation & { workspaceId: string; psid?: string }>,
+  workflows: [] as Array<AutomationWorkflow & { workspaceId: string }>,
+  executions: [] as Array<AutomationExecution & { workspaceId: string }>,
+  aiKnowledge: [] as Array<AiKnowledgeItem & { workspaceId: string }>,
+  aiSettings: new Map<string, AiSettings>(),
+  aiUsage: new Map<string, AiUsageMetrics>(),
+  subscriptions: new Map<string, SubscriptionState>(),
+  invoices: [] as Array<BillingInvoice & { workspaceId: string }>,
+  payments: [] as Array<PaymentTransaction & { workspaceId: string }>,
+  auditLogs: [] as Array<AuditLogEntry & { workspaceId: string }>,
+  apiKeys: [] as Array<ApiKeyRecord & { workspaceId: string; keyHash: string }>,
+  webhookConfigs: new Map<string, WebhookEndpointConfig>(),
+  widgetConfigs: new Map<string, ChatWidgetConfig>(),
   messengerConfigs: new Map<string, StoredMessengerConfig>(),
   messengerLogs: [] as Array<MessengerWebhookLogEntry & { workspaceId: string }>,
 };
@@ -191,90 +211,23 @@ function defaultMessengerConfig(workspaceId: string): StoredMessengerConfig {
   };
 }
 
-export async function seedMongoIfEmpty(): Promise<void> {
-  if (!isMongoConnected()) return;
-
-  const existingWorkspaces = await WorkspaceModel.countDocuments();
-  if (existingWorkspaces > 0) return;
-
-  await WorkspaceModel.insertMany(SEED_WORKSPACES);
-  await AgentModel.insertMany(SEED_AGENTS);
-  await TeamModel.insertMany(SEED_TEAMS);
-  await ChannelModel.insertMany(SEED_CHANNELS);
-  await ContactModel.insertMany(SEED_CONTACTS);
-  await ConversationModel.insertMany(SEED_CONVERSATIONS);
-  await WorkflowModel.insertMany(SEED_WORKFLOWS);
-  await WorkflowExecutionModel.insertMany(SEED_EXECUTIONS);
-  await AiKnowledgeModel.insertMany(SEED_KNOWLEDGE_BASE);
-  await InvoiceModel.insertMany(SEED_INVOICES);
-  await PaymentTransactionModel.insertMany(SEED_PAYMENTS);
-  await AuditLogModel.insertMany(SEED_AUDIT_LOGS);
-  await ApiKeyModel.insertMany(SEED_API_KEYS);
-
-  for (const ws of SEED_WORKSPACES) {
-    await AiSettingsModel.updateOne(
-      { workspaceId: ws.id },
-      { $setOnInsert: { workspaceId: ws.id, ...SEED_AI_SETTINGS } },
-      { upsert: true }
-    );
-    await AiUsageModel.updateOne(
-      { workspaceId: ws.id },
-      { $setOnInsert: { workspaceId: ws.id, ...SEED_AI_USAGE } },
-      { upsert: true }
-    );
-    await SubscriptionModel.updateOne(
-      { workspaceId: ws.id },
-      {
-        $setOnInsert: {
-          workspaceId: ws.id,
-          ...SEED_SUBSCRIPTION,
-          planId: ws.plan,
-        },
-      },
-      { upsert: true }
-    );
-    await WebhookConfigModel.updateOne(
-      { workspaceId: ws.id },
-      { $setOnInsert: { workspaceId: ws.id, ...SEED_WEBHOOK_CONFIG } },
-      { upsert: true }
-    );
-    await WidgetConfigModel.updateOne(
-      { workspaceId: ws.id },
-      {
-        $setOnInsert: {
-          workspaceId: ws.id,
-          ...SEED_WIDGET_CONFIG,
-          brandName: ws.id === 'ws_eu' ? 'Northstar Europe' : SEED_WIDGET_CONFIG.brandName,
-        },
-      },
-      { upsert: true }
-    );
-    await MessengerConfigModel.updateOne(
-      { workspaceId: ws.id },
-      { $setOnInsert: defaultMessengerConfig(ws.id) },
-      { upsert: true }
-    );
-  }
-
-  console.log('[DB] Seeded initial RelayDesk workspace collections in MongoDB.');
-}
-
 async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
+  if (!workspaceId) return;
   if (!isMongoConnected()) {
     if (!mem.aiSettings.has(workspaceId)) {
-      mem.aiSettings.set(workspaceId, structuredClone(SEED_AI_SETTINGS));
+      mem.aiSettings.set(workspaceId, structuredClone(DEFAULT_AI_SETTINGS));
     }
     if (!mem.aiUsage.has(workspaceId)) {
-      mem.aiUsage.set(workspaceId, structuredClone(SEED_AI_USAGE));
+      mem.aiUsage.set(workspaceId, structuredClone(DEFAULT_AI_USAGE));
     }
     if (!mem.subscriptions.has(workspaceId)) {
-      mem.subscriptions.set(workspaceId, structuredClone(SEED_SUBSCRIPTION));
+      mem.subscriptions.set(workspaceId, structuredClone(DEFAULT_SUBSCRIPTION));
     }
     if (!mem.webhookConfigs.has(workspaceId)) {
-      mem.webhookConfigs.set(workspaceId, structuredClone(SEED_WEBHOOK_CONFIG));
+      mem.webhookConfigs.set(workspaceId, structuredClone(DEFAULT_WEBHOOK_CONFIG));
     }
     if (!mem.widgetConfigs.has(workspaceId)) {
-      mem.widgetConfigs.set(workspaceId, structuredClone(SEED_WIDGET_CONFIG));
+      mem.widgetConfigs.set(workspaceId, structuredClone(DEFAULT_WIDGET_CONFIG));
     }
     if (!mem.messengerConfigs.has(workspaceId)) {
       mem.messengerConfigs.set(workspaceId, defaultMessengerConfig(workspaceId));
@@ -285,27 +238,27 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
   await Promise.all([
     AiSettingsModel.updateOne(
       { workspaceId },
-      { $setOnInsert: { workspaceId, ...SEED_AI_SETTINGS } },
+      { $setOnInsert: { workspaceId, ...DEFAULT_AI_SETTINGS } },
       { upsert: true }
     ),
     AiUsageModel.updateOne(
       { workspaceId },
-      { $setOnInsert: { workspaceId, ...SEED_AI_USAGE } },
+      { $setOnInsert: { workspaceId, ...DEFAULT_AI_USAGE } },
       { upsert: true }
     ),
     SubscriptionModel.updateOne(
       { workspaceId },
-      { $setOnInsert: { workspaceId, ...SEED_SUBSCRIPTION } },
+      { $setOnInsert: { workspaceId, ...DEFAULT_SUBSCRIPTION } },
       { upsert: true }
     ),
     WebhookConfigModel.updateOne(
       { workspaceId },
-      { $setOnInsert: { workspaceId, ...SEED_WEBHOOK_CONFIG } },
+      { $setOnInsert: { workspaceId, ...DEFAULT_WEBHOOK_CONFIG } },
       { upsert: true }
     ),
     WidgetConfigModel.updateOne(
       { workspaceId },
-      { $setOnInsert: { workspaceId, ...SEED_WIDGET_CONFIG } },
+      { $setOnInsert: { workspaceId, ...DEFAULT_WIDGET_CONFIG } },
       { upsert: true }
     ),
     MessengerConfigModel.updateOne(
@@ -511,68 +464,65 @@ export const dataStore = {
   },
 
   async getDashboardMetrics(workspaceId: string): Promise<DashboardMetrics> {
-    const conversations = await this.listConversations(workspaceId);
-    const channels = await this.listChannels(workspaceId);
-    const messengerConfig = await this.getMessengerConfig(workspaceId);
-    const auditLogs = await this.listAuditLogs(workspaceId);
+    const [otherConversations, fbConversations, auditLogs] = await Promise.all([
+      this.listConversations(workspaceId),
+      this.listMessengerConversations(workspaceId),
+      this.listAuditLogs(workspaceId),
+    ]);
+    const allConversations = [...fbConversations, ...otherConversations];
 
-    const openConversations = conversations.filter((c) => c.status === 'open').length + 34;
-    const unreadConversations = conversations.reduce((sum, c) => sum + c.unreadCount, 0) + 5;
-    const resolvedConversations =
-      conversations.filter((c) => c.status === 'resolved').length + 1396;
-    const totalConversations = openConversations + resolvedConversations + 48;
+    const openConversations = allConversations.filter((c) => c.status === 'open').length;
+    const unreadConversations = allConversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+    const resolvedConversations = allConversations.filter((c) => c.status === 'resolved').length;
+    const totalConversations = allConversations.length;
+    const resolutionRate =
+      totalConversations > 0 ? Number(((resolvedConversations / totalConversations) * 100).toFixed(1)) : 0;
 
-    const waInbound = channels.find((c) => c.type === 'whatsapp')?.inboundToday ?? 184;
-    const igInbound = channels.find((c) => c.type === 'instagram')?.inboundToday ?? 142;
-    const webInbound = channels.find((c) => c.type === 'webchat')?.inboundToday ?? 118;
-    const fbInbound = messengerConfig.inboundToday ?? 0;
+    const dailyMap = new Map<
+      string,
+      { date: string; whatsapp: number; instagram: number; facebook: number; webchat: number; resolved: number }
+    >();
+    for (const conv of allConversations) {
+      const isoDay = (conv.lastMessageAt || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
+      const entry = dailyMap.get(isoDay) ?? {
+        date: isoDay,
+        whatsapp: 0,
+        instagram: 0,
+        facebook: 0,
+        webchat: 0,
+        resolved: 0,
+      };
+      if (conv.channel === 'whatsapp') entry.whatsapp += 1;
+      else if (conv.channel === 'instagram') entry.instagram += 1;
+      else if (conv.channel === 'facebook') entry.facebook += 1;
+      else if (conv.channel === 'webchat') entry.webchat += 1;
+      if (conv.status === 'resolved') entry.resolved += 1;
+      dailyMap.set(isoDay, entry);
+    }
+    const dailyVolume = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
     return {
       totalConversations,
       openConversations,
       unreadConversations,
       resolvedConversations,
-      openDelta: '-12% vs last week',
-      avgFirstResponseSec: 114,
-      avgResolutionMin: 18.4,
-      responseDelta: '-18s faster',
-      resolutionRate: 94.2,
-      resolutionDelta: '+2.4% vs last week',
-      csatScore: 4.86,
-      csatDelta: '+0.12 pts',
-      dailyVolume: [
-        { date: 'Dec 07', whatsapp: 120, instagram: 88, facebook: 0, webchat: 92, resolved: 280 },
-        { date: 'Dec 08', whatsapp: 145, instagram: 96, facebook: 0, webchat: 105, resolved: 326 },
-        { date: 'Dec 09', whatsapp: 138, instagram: 112, facebook: 0, webchat: 98, resolved: 334 },
-        { date: 'Dec 10', whatsapp: 162, instagram: 124, facebook: 0, webchat: 114, resolved: 382 },
-        { date: 'Dec 11', whatsapp: 171, instagram: 130, facebook: 0, webchat: 110, resolved: 394 },
-        { date: 'Dec 12', whatsapp: 158, instagram: 118, facebook: 0, webchat: 102, resolved: 364 },
-        {
-          date: 'Dec 13',
-          whatsapp: waInbound,
-          instagram: igInbound,
-          facebook: fbInbound,
-          webchat: webInbound,
-          resolved: 416 + fbInbound,
-        },
-      ],
-      responseTrend: [
-        { hour: '08:00', seconds: 98, slaTarget: 180 },
-        { hour: '10:00', seconds: 124, slaTarget: 180 },
-        { hour: '12:00', seconds: 142, slaTarget: 180 },
-        { hour: '14:00', seconds: 118, slaTarget: 180 },
-        { hour: '16:00', seconds: 106, slaTarget: 180 },
-        { hour: '18:00', seconds: 94, slaTarget: 180 },
-      ],
-      recentActivities: [
-        ...auditLogs.slice(0, 3).map((a) => ({
-          id: a.id,
-          actor: a.actor,
-          summary: `${a.action} · ${a.target}`,
-          channel: 'whatsapp' as const,
-          timestamp: a.timestamp,
-        })),
-      ],
+      openDelta: totalConversations === 0 ? 'No activity yet' : 'Live queue count',
+      avgFirstResponseSec: 0,
+      avgResolutionMin: 0,
+      responseDelta: totalConversations === 0 ? 'No messages yet' : 'Live SLA tracking',
+      resolutionRate,
+      resolutionDelta: `${resolvedConversations} resolved`,
+      csatScore: 0,
+      csatDelta: 'Awaiting ratings',
+      dailyVolume,
+      responseTrend: [],
+      recentActivities: auditLogs.slice(0, 5).map((a) => ({
+        id: a.id,
+        actor: a.actor,
+        summary: `${a.action} · ${a.target}`,
+        channel: 'facebook' as const,
+        timestamp: a.timestamp,
+      })),
     };
   },
 
@@ -619,16 +569,16 @@ export const dataStore = {
       connectedAt: isPending ? undefined : new Date().toISOString().slice(0, 10),
       autoAssignTeam: payload.autoAssignTeam,
       webhookUrl: isMeta
-        ? `https://api.relaydesk.app/webhooks/meta/${workspaceId}`
+        ? `/api/webhooks/meta/${workspaceId}`
         : payload.type === 'webchat'
-        ? `https://cdn.relaydesk.app/widget.js?ws=${workspaceId}`
-        : `https://api.relaydesk.app/webhooks/${payload.type}/${workspaceId}`,
+        ? `/widget.js?ws=${workspaceId}`
+        : `/api/webhooks/${payload.type}/${workspaceId}`,
       oauthConnectedAs: payload.oauthConnectedAs ?? 'OAuth Verified',
       platformIdLabel: payload.platformIdLabel,
       platformIdValue: payload.platformIdValue,
       businessAccountId: payload.businessAccountId,
       metaAppId: payload.metaAppId,
-      verifyTokenHint: payload.verifyTokenHint ?? `rdk_${payload.type}_wh_••••42A9`,
+      verifyTokenHint: payload.verifyTokenHint ?? '',
       oauthScopes: payload.oauthScopes,
       webhookEvents: payload.webhookEvents,
       metaSuiteLinked: payload.metaSuiteLinked ?? isMeta,
@@ -800,7 +750,7 @@ export const dataStore = {
                 metaAppId: payload.metaAppId,
                 verifyTokenHint: payload.verifyTokenHint,
                 autoAssignTeam: payload.autoAssignTeam,
-                webhookUrl: `https://api.relaydesk.app/webhooks/meta/${workspaceId}`,
+                webhookUrl: `/api/webhooks/meta/${workspaceId}`,
                 oauthConnectedAs: `Meta Suite App #${payload.metaAppId}`,
                 status: 'connected',
                 webhookHealthy: true,
@@ -831,7 +781,7 @@ export const dataStore = {
             metaAppId: payload.metaAppId,
             verifyTokenHint: payload.verifyTokenHint,
             autoAssignTeam: payload.autoAssignTeam,
-            webhookUrl: `https://api.relaydesk.app/webhooks/meta/${workspaceId}`,
+            webhookUrl: `/api/webhooks/meta/${workspaceId}`,
             oauthConnectedAs: `Meta Suite App #${payload.metaAppId}`,
             status: 'connected',
             webhookHealthy: true,
@@ -864,23 +814,23 @@ export const dataStore = {
       updated.push(created);
     };
 
-    if (payload.enableWhatsapp) {
+    if (payload.enableWhatsapp && (payload.whatsappPhoneId || payload.whatsappDisplayPhone)) {
       await upsertMetaChannel(
         'whatsapp',
         'WhatsApp Business Cloud',
-        payload.whatsappDisplayPhone || '+1 (415) 890-4410',
+        payload.whatsappDisplayPhone || payload.whatsappPhoneId || '',
         'Phone Number ID',
-        payload.whatsappPhoneId || '104928371029384',
+        payload.whatsappPhoneId || '',
         ['whatsapp_business_messaging', 'whatsapp_business_management', 'business_management']
       );
     }
-    if (payload.enableInstagram) {
+    if (payload.enableInstagram && (payload.instagramAccountId || payload.instagramHandle)) {
       await upsertMetaChannel(
         'instagram',
         'Instagram Direct',
-        payload.instagramHandle || '@northstar.studio',
+        payload.instagramHandle || payload.instagramAccountId || '',
         'IG Business Account ID',
-        payload.instagramAccountId || '17841405793187218',
+        payload.instagramAccountId || '',
         ['instagram_basic', 'instagram_manage_messages', 'pages_manage_metadata']
       );
     }
@@ -1000,35 +950,6 @@ export const dataStore = {
     void _w;
     void _p;
     return structuredClone(rest);
-  },
-
-  async simulateIncomingReply(workspaceId: string, conversationId: string): Promise<Conversation | null> {
-    const cannedFollowups = [
-      'Thank you! Could you also send the tracking link when it updates?',
-      'Got it — appreciate the fast response.',
-      'Perfect, let me verify that on our side right now.',
-    ];
-    let existing: Conversation | null = null;
-    if (isMongoConnected()) {
-      const doc = await ConversationModel.findOne({ id: conversationId, workspaceId }).lean<
-        Record<string, any>
-      >();
-      existing = doc ? (stripMongoMeta(doc) as Conversation) : null;
-    } else {
-      existing =
-        mem.conversations.find((c) => c.id === conversationId && c.workspaceId === workspaceId) ??
-        null;
-    }
-    if (!existing || existing.channel === 'facebook') return null;
-    const contacts = await this.listContacts(workspaceId);
-    const contact = contacts.find((ct) => ct.id === existing!.contactId);
-    const replyText = cannedFollowups[existing.messages.length % cannedFollowups.length];
-    return this.addConversationMessage(workspaceId, conversationId, {
-      senderType: 'customer',
-      senderName: contact?.name ?? 'Customer',
-      senderAvatar: contact?.avatarUrl,
-      content: replyText,
-    });
   },
 
   async updateConversationMeta(
@@ -1363,7 +1284,7 @@ export const dataStore = {
       };
     }
     return {
-      settings: structuredClone(mem.aiSettings.get(workspaceId) ?? SEED_AI_SETTINGS),
+      settings: structuredClone(mem.aiSettings.get(workspaceId) ?? DEFAULT_AI_SETTINGS),
       knowledge: structuredClone(
         mem.aiKnowledge
           .filter((k) => k.workspaceId === workspaceId)
@@ -1372,7 +1293,7 @@ export const dataStore = {
             return k;
           })
       ),
-      usage: structuredClone(mem.aiUsage.get(workspaceId) ?? SEED_AI_USAGE),
+      usage: structuredClone(mem.aiUsage.get(workspaceId) ?? DEFAULT_AI_USAGE),
     };
   },
 
@@ -1595,7 +1516,7 @@ export const dataStore = {
             return p;
           })
       ),
-      subscription: structuredClone(mem.subscriptions.get(workspaceId) ?? SEED_SUBSCRIPTION),
+      subscription: structuredClone(mem.subscriptions.get(workspaceId) ?? DEFAULT_SUBSCRIPTION),
       auditLogs: await this.listAuditLogs(workspaceId),
     };
   },
@@ -1619,7 +1540,7 @@ export const dataStore = {
       return rest as SubscriptionState;
     }
 
-    const current = mem.subscriptions.get(workspaceId) ?? structuredClone(SEED_SUBSCRIPTION);
+    const current = mem.subscriptions.get(workspaceId) ?? structuredClone(DEFAULT_SUBSCRIPTION);
     const updated = { ...current, ...patch };
     mem.subscriptions.set(workspaceId, updated);
     if (patch.planId) {
@@ -1661,7 +1582,7 @@ export const dataStore = {
             return k;
           })
       ),
-      webhookConfig: structuredClone(mem.webhookConfigs.get(workspaceId) ?? SEED_WEBHOOK_CONFIG),
+      webhookConfig: structuredClone(mem.webhookConfigs.get(workspaceId) ?? DEFAULT_WEBHOOK_CONFIG),
     };
   },
 
@@ -1732,7 +1653,7 @@ export const dataStore = {
       void _w;
       return rest as ChatWidgetConfig;
     }
-    return structuredClone(mem.widgetConfigs.get(workspaceId) ?? SEED_WIDGET_CONFIG);
+    return structuredClone(mem.widgetConfigs.get(workspaceId) ?? DEFAULT_WIDGET_CONFIG);
   },
 
   async updateWidgetConfig(
@@ -1754,20 +1675,53 @@ export const dataStore = {
   },
 
   // ---------------- FACEBOOK MESSENGER (PERSISTED IN MONGODB) ----------------
-  async getMessengerConfig(workspaceId = 'ws_acme'): Promise<StoredMessengerConfig> {
+  async resolveMessengerWorkspaceId(pageId?: string, verifyToken?: string): Promise<string> {
     if (isMongoConnected()) {
-      let doc = await MessengerConfigModel.findOne({ workspaceId }).lean<Record<string, any>>();
+      if (pageId) {
+        const byPage = await MessengerConfigModel.findOne({ pageId }).lean<Record<string, any>>();
+        if (byPage?.workspaceId) return String(byPage.workspaceId);
+      }
+      if (verifyToken) {
+        const byToken = await MessengerConfigModel.findOne({ verifyToken }).lean<Record<string, any>>();
+        if (byToken?.workspaceId) return String(byToken.workspaceId);
+      }
+      const anyCfg = await MessengerConfigModel.findOne({}).lean<Record<string, any>>();
+      if (anyCfg?.workspaceId) return String(anyCfg.workspaceId);
+      const anyWs = await WorkspaceModel.findOne({}).lean<Record<string, any>>();
+      if (anyWs?.id) return String(anyWs.id);
+      return 'default';
+    }
+    if (pageId) {
+      for (const [wsId, cfg] of mem.messengerConfigs.entries()) {
+        if (cfg.pageId === pageId) return wsId;
+      }
+    }
+    if (verifyToken) {
+      for (const [wsId, cfg] of mem.messengerConfigs.entries()) {
+        if (cfg.verifyToken === verifyToken) return wsId;
+      }
+    }
+    const firstCfg = mem.messengerConfigs.keys().next().value;
+    if (firstCfg) return firstCfg;
+    if (mem.workspaces[0]?.id) return mem.workspaces[0].id;
+    return 'default';
+  },
+
+  async getMessengerConfig(workspaceId: string): Promise<StoredMessengerConfig> {
+    const resolvedWs = workspaceId || (await this.resolveMessengerWorkspaceId());
+    if (isMongoConnected()) {
+      let doc = await MessengerConfigModel.findOne({ workspaceId: resolvedWs }).lean<Record<string, any>>();
       if (!doc) {
-        const init = defaultMessengerConfig(workspaceId);
+        const init = defaultMessengerConfig(resolvedWs);
         await MessengerConfigModel.create(init);
         doc = init;
       }
       return stripMongoMeta(doc) as StoredMessengerConfig;
     }
-    if (!mem.messengerConfigs.has(workspaceId)) {
-      mem.messengerConfigs.set(workspaceId, defaultMessengerConfig(workspaceId));
+    if (!mem.messengerConfigs.has(resolvedWs)) {
+      mem.messengerConfigs.set(resolvedWs, defaultMessengerConfig(resolvedWs));
     }
-    return structuredClone(mem.messengerConfigs.get(workspaceId)!);
+    return structuredClone(mem.messengerConfigs.get(resolvedWs)!);
   },
 
   async updateMessengerConfig(
@@ -2085,7 +2039,7 @@ export const dataStore = {
   },
 
   async listMessengerConversations(
-    workspaceId = 'ws_acme'
+    workspaceId: string
   ): Promise<Array<Conversation & { psid?: string }>> {
     if (isMongoConnected()) {
       const docs = await ConversationModel.find({ workspaceId, channel: 'facebook' })
@@ -2107,7 +2061,7 @@ export const dataStore = {
     );
   },
 
-  async listMessengerContacts(workspaceId = 'ws_acme'): Promise<Contact[]> {
+  async listMessengerContacts(workspaceId: string): Promise<Contact[]> {
     if (isMongoConnected()) {
       const docs = await ContactModel.find({ workspaceId, id: /^ct_fb_/ }).lean<
         Record<string, any>[]

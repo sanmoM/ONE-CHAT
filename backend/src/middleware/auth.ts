@@ -101,7 +101,7 @@ export function getWorkspaceId(req: Request): string {
   if (headerWs && /^[a-zA-Z0-9_-]{2,64}$/.test(headerWs)) {
     return headerWs;
   }
-  return req.auth?.workspaceId || 'ws_acme';
+  return req.auth?.workspaceId || '';
 }
 
 export function requireSameOriginOrHeader(req: Request, res: Response, next: NextFunction) {

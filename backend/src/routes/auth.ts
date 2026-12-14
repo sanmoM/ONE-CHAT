@@ -16,6 +16,7 @@ const router = Router();
 const setupSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   email: z.string().trim().email().max(180),
+  company: z.string().trim().min(2).max(120).optional(),
   password: z.string().min(8).max(128),
 });
 
@@ -118,15 +119,36 @@ router.post('/setup', requireSameOriginOrHeader, async (req, res) => {
   }
 
   const cleanEmail = parsed.data.email.toLowerCase();
+  const companyName = parsed.data.company?.trim() || 'Primary Workspace';
+  const slug =
+    companyName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || `workspace-${Date.now()}`;
+
+  const workspace = await dataStore.createWorkspace({
+    name: companyName,
+    slug,
+    industry: 'Multi-Channel Support',
+    timezone: 'UTC',
+    plan: 'Starter',
+  });
+
   const user = await dataStore.createUser({
     id: `usr_${Date.now()}`,
     name: parsed.data.fullName,
     email: cleanEmail,
     passwordHash: hashPassword(parsed.data.password),
     role: 'Workspace Owner',
-    workspaceId: 'ws_acme',
+    workspaceId: workspace.id,
     twoFactorEnabled: false,
-    avatarUrl: '/src/assets/images/avatar_agent_sarah_1797157142875.jpg',
+  });
+
+  await dataStore.inviteAgent(workspace.id, {
+    name: user.name,
+    email: user.email,
+    role: 'Workspace Owner',
+    team: 'Customer Operations',
   });
 
   const token = await issueUserSession(req, user);
@@ -258,18 +280,14 @@ router.post('/register', requireSameOriginOrHeader, async (req, res) => {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || `workspace-${Date.now()}`;
 
-  const existingCount = await dataStore.countUsers();
-  let workspaceId = 'ws_acme';
-  if (existingCount > 0) {
-    const ws = await dataStore.createWorkspace({
-      name: parsed.data.company,
-      slug,
-      industry: 'Multi-Channel Support',
-      timezone: 'UTC',
-      plan: 'Starter',
-    });
-    workspaceId = ws.id;
-  }
+  const ws = await dataStore.createWorkspace({
+    name: parsed.data.company,
+    slug,
+    industry: 'Multi-Channel Support',
+    timezone: 'UTC',
+    plan: 'Starter',
+  });
+  const workspaceId = ws.id;
 
   const user = await dataStore.createUser({
     id: `usr_${Date.now()}`,

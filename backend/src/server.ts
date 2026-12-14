@@ -16,7 +16,6 @@ import { registerMessengerRoutes } from './routes/messenger';
 import settingsRouter from './routes/settings';
 import { createTeamRouter } from './routes/team';
 import workspacesRouter from './routes/workspaces';
-import { seedMongoIfEmpty } from './store/dataStore';
 
 dotenv.config();
 
@@ -24,7 +23,6 @@ const PORT = Number(process.env.PORT) || 4000;
 
 async function startServer() {
   await connectMongoDB();
-  await seedMongoIfEmpty();
 
   const app = express();
   app.set('trust proxy', 1);

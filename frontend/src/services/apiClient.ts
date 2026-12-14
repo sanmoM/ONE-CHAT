@@ -1,0 +1,528 @@
+import axios, { AxiosError } from 'axios';
+import { useAppStore } from '@/store/useAppStore';
+import {
+  ActiveSession,
+  Agent,
+  AiKnowledgeItem,
+  AiSettings,
+  AiUsageMetrics,
+  ApiKeyRecord,
+  AuditLogEntry,
+  AutomationExecution,
+  AutomationWorkflow,
+  BillingInvoice,
+  ChannelAccount,
+  ChannelType,
+  Contact,
+  ContactCustomField,
+  ContactIdentity,
+  Conversation,
+  ConversationStatus,
+  DashboardMetrics,
+  Message,
+  MessengerServerState,
+  PaymentTransaction,
+  SubscriptionState,
+  Team,
+  WebhookEndpointConfig,
+  Workspace,
+} from '@/types';
+
+export const SERVER_ORIGIN = import.meta.env.VITE_SERVER_ORIGIN || 'http://localhost:4000';
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status = 500, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export const httpClient = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000/api/v1',
+  timeout: 12000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  },
+});
+
+const serverClient = axios.create({
+  baseURL: SERVER_ORIGIN,
+  timeout: 12000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  },
+});
+
+httpClient.interceptors.request.use((config) => {
+  const { authToken, activeWorkspaceId } = useAppStore.getState();
+  if (authToken) {
+    config.headers.Authorization = `Bearer ${authToken}`;
+  }
+  if (activeWorkspaceId) {
+    config.headers['X-Workspace-Id'] = activeWorkspaceId;
+  }
+  return config;
+});
+
+serverClient.interceptors.request.use((config) => {
+  const { authToken, activeWorkspaceId } = useAppStore.getState();
+  if (authToken) {
+    config.headers.Authorization = `Bearer ${authToken}`;
+  }
+  if (activeWorkspaceId) {
+    config.headers['X-Workspace-Id'] = activeWorkspaceId;
+  }
+  return config;
+});
+
+httpClient.interceptors.response.use(
+  (response) => response,
+  (error: AxiosError<{ message?: string; code?: string }>) => {
+    const status = error.response?.status ?? 500;
+    const message =
+      error.response?.data?.message ||
+      error.message ||
+      'Unable to reach workspace API server.';
+    if (status === 401 && useAppStore.getState().isAuthenticated) {
+      useAppStore.getState().signOut();
+    }
+    return Promise.reject(new ApiError(message, status, error.response?.data?.code));
+  }
+);
+
+serverClient.interceptors.response.use(
+  (response) => response,
+  (error: AxiosError<{ message?: string; code?: string }>) => {
+    const status = error.response?.status ?? 500;
+    const message =
+      error.response?.data?.message ||
+      error.message ||
+      'Unable to reach server API.';
+    if (status === 401 && useAppStore.getState().isAuthenticated) {
+      useAppStore.getState().signOut();
+    }
+    return Promise.reject(new ApiError(message, status, error.response?.data?.code));
+  }
+);
+
+export const authApi = {
+  getStatus: (): Promise<{ hasUsers: boolean; requiresSetup: boolean }> =>
+    httpClient.get('/auth/status').then((r) => r.data),
+  setupOwner: (payload: {
+    fullName: string;
+    email: string;
+    password: string;
+    company?: string;
+  }): Promise<{
+    token: string;
+    requiresTwoFactor: boolean;
+    user: { id: string; name: string; email: string; role: string; workspaceId: string };
+  }> => httpClient.post('/auth/setup', payload).then((r) => r.data),
+  login: (payload: {
+    email: string;
+    password: string;
+    requestTwoFactor?: boolean;
+  }): Promise<{
+    token: string;
+    requiresTwoFactor: boolean;
+    user: { id: string; name: string; email: string; role?: string; workspaceId?: string };
+  }> => httpClient.post('/auth/login', payload).then((r) => r.data),
+  register: (payload: {
+    fullName: string;
+    email: string;
+    company: string;
+    password: string;
+  }): Promise<{
+    message: string;
+    token?: string;
+    user?: { id: string; name: string; email: string; role?: string; workspaceId: string };
+  }> => httpClient.post('/auth/register', payload).then((r) => r.data),
+  verifyTwoFactor: (
+    code: string,
+    challengeToken?: string
+  ): Promise<{
+    token: string;
+    user?: { id: string; name: string; email: string; role?: string; workspaceId?: string };
+  }> => httpClient.post('/auth/2fa/verify', { code, challengeToken }).then((r) => r.data),
+  forgotPassword: (email: string): Promise<{ ok: boolean; message: string }> =>
+    httpClient.post('/auth/forgot-password', { email }).then((r) => r.data),
+  verifyOtp: (email: string, code: string): Promise<{ ok: boolean }> =>
+    httpClient.post('/auth/verify-otp', { email, code }).then((r) => r.data),
+  resetPassword: (payload: {
+    email: string;
+    password: string;
+  }): Promise<{
+    token: string;
+    user: { id: string; name: string; email: string; workspaceId: string };
+  }> => httpClient.post('/auth/reset-password', payload).then((r) => r.data),
+  logout: (): Promise<{ ok: boolean }> => httpClient.post('/auth/logout').then((r) => r.data),
+};
+
+export const workspaceApi = {
+  getDashboard: () => httpClient.get<DashboardMetrics>('/analytics/overview').then((r) => r.data),
+  getWorkspaces: () => httpClient.get<Workspace[]>('/workspaces').then((r) => r.data),
+  createWorkspace: (payload: Omit<Workspace, 'id' | 'memberCount'>) =>
+    httpClient.post<Workspace>('/workspaces', payload).then((r) => r.data),
+};
+
+export const messengerApi = {
+  getState: (): Promise<MessengerServerState> =>
+    serverClient.get<MessengerServerState>('/api/messenger/state').then((r) => r.data),
+  saveConfig: (payload: {
+    pageId?: string;
+    pageName?: string;
+    metaAppId?: string;
+    verifyToken?: string;
+    autoAssignTeam?: string;
+    appSecret?: string;
+    pageAccessToken?: string;
+    clearAppSecret?: boolean;
+    clearPageAccessToken?: boolean;
+    disconnected?: boolean;
+  }) => serverClient.put<MessengerServerState>('/api/messenger/config', payload).then((r) => r.data),
+  testVerify: () =>
+    serverClient
+      .post<{ ok: boolean; status: number; message: string }>('/api/messenger/test-verify')
+      .then((r) => r.data),
+  clearEvents: () => serverClient.delete<{ ok: boolean }>('/api/messenger/events').then((r) => r.data),
+  replyConversation: (
+    conversationId: string,
+    payload: {
+      content: string;
+      senderName: string;
+      senderAvatar?: string;
+      isInternalNote?: boolean;
+    }
+  ) =>
+    serverClient
+      .post<{
+        conversation: Conversation;
+        metaDelivered: boolean;
+        metaMessageId?: string;
+        warning?: string;
+      }>(`/api/messenger/conversations/${conversationId}/reply`, payload)
+      .then((r) => r.data),
+  updateConversationMeta: (
+    conversationId: string,
+    payload: {
+      status?: ConversationStatus;
+      priority?: Conversation['priority'];
+      important?: boolean;
+      isSpam?: boolean;
+      assignedAgentId?: string | null;
+      assignedTeam?: string;
+      tags?: string[];
+    }
+  ) =>
+    serverClient
+      .patch<Conversation>(`/api/messenger/conversations/${conversationId}`, payload)
+      .then((r) => r.data),
+};
+
+async function fetchMessengerStateSafe(): Promise<MessengerServerState | null> {
+  try {
+    return await messengerApi.getState();
+  } catch {
+    return null;
+  }
+}
+
+export interface CreateChannelPayload {
+  type: ChannelType;
+  name: string;
+  handle: string;
+  autoAssignTeam: string;
+  oauthConnectedAs?: string;
+  platformIdLabel?: string;
+  platformIdValue?: string;
+  businessAccountId?: string;
+  metaAppId?: string;
+  verifyTokenHint?: string;
+  oauthScopes?: string[];
+  webhookEvents?: string[];
+  metaSuiteLinked?: boolean;
+}
+
+export interface UpdateChannelPayload {
+  id: string;
+  status?: ChannelAccount['status'];
+  handle?: string;
+  name?: string;
+  autoAssignTeam?: string;
+  platformIdValue?: string;
+  businessAccountId?: string;
+  metaAppId?: string;
+  verifyTokenHint?: string;
+  webhookUrl?: string;
+  oauthConnectedAs?: string;
+  webhookHealthy?: boolean;
+  metaSuiteLinked?: boolean;
+}
+
+export interface ConnectMetaSuitePayload {
+  metaAppId: string;
+  businessPortfolioId: string;
+  verifyTokenHint: string;
+  autoAssignTeam: string;
+  enableFacebook: boolean;
+  facebookPageId?: string;
+  facebookPageName?: string;
+  enableInstagram: boolean;
+  instagramAccountId?: string;
+  instagramHandle?: string;
+  enableWhatsapp: boolean;
+  whatsappPhoneId?: string;
+  whatsappDisplayPhone?: string;
+}
+
+export const channelApi = {
+  list: async () => {
+    const base = await httpClient.get<ChannelAccount[]>('/channels').then((r) => r.data);
+    const ms = await fetchMessengerStateSafe();
+    const withoutDuplicateFb = base.filter((c) => c.type !== 'facebook');
+    return ms?.channel ? [ms.channel, ...withoutDuplicateFb] : base;
+  },
+  create: async (payload: CreateChannelPayload) => {
+    if (payload.type === 'facebook') {
+      const ms = await messengerApi.saveConfig({
+        pageId: payload.platformIdValue || '',
+        pageName: payload.handle || payload.name,
+        metaAppId: payload.metaAppId,
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected: false,
+      });
+      if (ms.channel) return ms.channel;
+    }
+    return httpClient.post<ChannelAccount>('/channels', payload).then((r) => r.data);
+  },
+  update: async (payload: UpdateChannelPayload) => {
+    if (payload.id === 'ch_fb_live') {
+      const ms = await messengerApi.saveConfig({
+        pageId: payload.platformIdValue,
+        pageName: payload.handle,
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected:
+          payload.status === 'disconnected'
+            ? true
+            : payload.status === 'connected'
+            ? false
+            : undefined,
+      });
+      if (ms.channel) return ms.channel;
+    }
+    return httpClient.patch<ChannelAccount>(`/channels/${payload.id}`, payload).then((r) => r.data);
+  },
+  verifyWebhook: async (id: string) => {
+    if (id === 'ch_fb_live') {
+      const res = await messengerApi.testVerify();
+      const ms = await messengerApi.getState();
+      if (!ms.channel) {
+        throw new ApiError('Configure your Messenger Webhook settings first.', 400);
+      }
+      return {
+        ok: res.ok,
+        channel: ms.channel,
+        message: res.message,
+      };
+    }
+    return httpClient
+      .post<{ ok: boolean; channel: ChannelAccount; message: string }>(
+        `/channels/${id}/verify-webhook`
+      )
+      .then((r) => r.data);
+  },
+  connectMetaSuite: async (payload: ConnectMetaSuitePayload) => {
+    const results: ChannelAccount[] = [];
+    if (payload.enableFacebook) {
+      const ms = await messengerApi.saveConfig({
+        pageId: payload.facebookPageId || '',
+        pageName: payload.facebookPageName || '',
+        metaAppId: payload.metaAppId,
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected: false,
+      });
+      if (ms.channel) results.push(ms.channel);
+    }
+    const others = await httpClient
+      .post<ChannelAccount[]>('/channels/meta-suite', { ...payload, enableFacebook: false })
+      .then((r) => r.data);
+    return [...results, ...others];
+  },
+};
+
+export const inboxApi = {
+  listConversations: async () => {
+    const base = await httpClient.get<Conversation[]>('/inbox/conversations').then((r) => r.data);
+    const ms = await fetchMessengerStateSafe();
+    const liveFb = ms?.conversations ?? [];
+    return [...liveFb, ...base.filter((c) => c.channel !== 'facebook')];
+  },
+  sendMessage: async (payload: {
+    conversationId: string;
+    content: string;
+    senderName: string;
+    senderAvatar?: string;
+    isInternalNote?: boolean;
+    attachment?: Message['attachment'];
+  }): Promise<Conversation & { metaWarning?: string; metaDelivered?: boolean }> => {
+    if (payload.conversationId.startsWith('conv_fb_')) {
+      const res = await messengerApi.replyConversation(payload.conversationId, {
+        content: payload.content,
+        senderName: payload.senderName,
+        senderAvatar: payload.senderAvatar,
+        isInternalNote: payload.isInternalNote,
+      });
+      return {
+        ...res.conversation,
+        metaWarning: res.warning,
+        metaDelivered: res.metaDelivered,
+      };
+    }
+    return httpClient
+      .post<Conversation>(`/inbox/conversations/${payload.conversationId}/messages`, payload)
+      .then((r) => r.data);
+  },
+  updateMeta: (payload: {
+    conversationId: string;
+    status?: ConversationStatus;
+    priority?: Conversation['priority'];
+    important?: boolean;
+    isSpam?: boolean;
+    assignedAgentId?: string | null;
+    assignedTeam?: string;
+    tags?: string[];
+  }) => {
+    if (payload.conversationId.startsWith('conv_fb_')) {
+      const { conversationId, ...rest } = payload;
+      return messengerApi.updateConversationMeta(conversationId, rest);
+    }
+    return httpClient
+      .patch<Conversation>(`/inbox/conversations/${payload.conversationId}`, payload)
+      .then((r) => r.data);
+  },
+};
+
+export const contactApi = {
+  list: async () => {
+    const base = await httpClient.get<Contact[]>('/contacts').then((r) => r.data);
+    const ms = await fetchMessengerStateSafe();
+    const liveContacts = ms?.contacts ?? [];
+    return [...liveContacts, ...base];
+  },
+  create: (payload: {
+    name: string;
+    email: string;
+    phone: string;
+    company?: string;
+    location: string;
+    lifecycleStage: Contact['lifecycleStage'];
+    channel: ChannelType;
+    handle: string;
+  }) => httpClient.post<Contact>('/contacts', payload).then((r) => r.data),
+  updateProfile: (payload: {
+    contactId: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    company?: string;
+    location?: string;
+    lifecycleStage?: Contact['lifecycleStage'];
+    customFields?: ContactCustomField[];
+    identities?: ContactIdentity[];
+  }) => httpClient.patch<Contact>(`/contacts/${payload.contactId}`, payload).then((r) => r.data),
+  addNote: (payload: { contactId: string; authorName: string; content: string }) =>
+    httpClient
+      .post<Contact>(`/contacts/${payload.contactId}/notes`, payload)
+      .then((r) => r.data),
+  updateTags: (payload: { contactId: string; tags: string[] }) =>
+    httpClient
+      .put<Contact>(`/contacts/${payload.contactId}/tags`, { tags: payload.tags })
+      .then((r) => r.data),
+};
+
+export const teamApi = {
+  listAgents: () => httpClient.get<Agent[]>('/agents').then((r) => r.data),
+  inviteAgent: (payload: { name: string; email: string; role: Agent['role']; team: string }) =>
+    httpClient.post<Agent>('/agents/invite', payload).then((r) => r.data),
+  updateAvailability: (payload: { agentId: string; availability: Agent['availability'] }) =>
+    httpClient
+      .patch<Agent>(`/agents/${payload.agentId}/availability`, payload)
+      .then((r) => r.data),
+  updateAgentDetails: (payload: {
+    agentId: string;
+    role?: Agent['role'];
+    team?: string;
+    maxChats?: number;
+    autoAssignEnabled?: boolean;
+    permissions?: string[];
+  }) => httpClient.patch<Agent>(`/agents/${payload.agentId}`, payload).then((r) => r.data),
+  listTeams: () => httpClient.get<Team[]>('/teams').then((r) => r.data),
+  createTeam: (payload: Omit<Team, 'id'>) =>
+    httpClient.post<Team>('/teams', payload).then((r) => r.data),
+  updateTeam: (team: Team) =>
+    httpClient.put<Team>(`/teams/${team.id}`, team).then((r) => r.data),
+};
+
+export const aiApi = {
+  getBundle: () =>
+    httpClient
+      .get<{ settings: AiSettings; knowledge: AiKnowledgeItem[]; usage: AiUsageMetrics }>(
+        '/ai/overview'
+      )
+      .then((r) => r.data),
+  updateSettings: (settings: AiSettings) =>
+    httpClient.put<AiSettings>('/ai/settings', settings).then((r) => r.data),
+  addKnowledge: (item: Omit<AiKnowledgeItem, 'id' | 'updatedAt'>) =>
+    httpClient.post<AiKnowledgeItem>('/ai/knowledge', item).then((r) => r.data),
+  deleteKnowledge: (id: string) =>
+    httpClient.delete(`/ai/knowledge/${id}`).then(() => undefined),
+};
+
+export const automationApi = {
+  listWorkflows: () =>
+    httpClient.get<AutomationWorkflow[]>('/automations/workflows').then((r) => r.data),
+  saveWorkflow: (workflow: AutomationWorkflow) =>
+    httpClient
+      .put<AutomationWorkflow>(`/automations/workflows/${workflow.id}`, workflow)
+      .then((r) => r.data),
+  listExecutions: () =>
+    httpClient.get<AutomationExecution[]>('/automations/executions').then((r) => r.data),
+  logExecution: (entry: Omit<AutomationExecution, 'id' | 'executedAt'>) =>
+    httpClient.post<AutomationExecution>('/automations/executions', entry).then((r) => r.data),
+};
+
+export const billingApi = {
+  getBundle: (): Promise<{
+    invoices: BillingInvoice[];
+    payments: PaymentTransaction[];
+    subscription: SubscriptionState;
+    auditLogs: AuditLogEntry[];
+  }> => httpClient.get('/billing/overview').then((r) => r.data),
+  updateSubscription: (patch: Partial<SubscriptionState>) =>
+    httpClient.patch<SubscriptionState>('/billing/subscription', patch).then((r) => r.data),
+  updatePaymentMethod: (payload: { cardBrand: string; cardLast4: string; cardExpiry: string }) =>
+    httpClient.put<SubscriptionState>('/billing/payment-method', payload).then((r) => r.data),
+};
+
+export const settingsApi = {
+  getBundle: (): Promise<{
+    apiKeys: ApiKeyRecord[];
+    webhookConfig: WebhookEndpointConfig;
+  }> => httpClient.get('/settings/developer').then((r) => r.data),
+  createApiKey: (payload: { name: string; scopes: string[] }) =>
+    httpClient.post<ApiKeyRecord>('/settings/api-keys', payload).then((r) => r.data),
+  revokeApiKey: (id: string) =>
+    httpClient.delete(`/settings/api-keys/${id}`).then(() => undefined),
+  updateWebhookConfig: (config: WebhookEndpointConfig) =>
+    httpClient.put<WebhookEndpointConfig>('/settings/webhooks', config).then((r) => r.data),
+  listSessions: () => httpClient.get<ActiveSession[]>('/auth/sessions').then((r) => r.data),
+  revokeSession: (sessionId: string) =>
+    httpClient.delete<ActiveSession[]>(`/auth/sessions/${sessionId}`).then((r) => r.data),
+};
