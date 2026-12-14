@@ -7,6 +7,7 @@ import {
   contactApi,
   inboxApi,
   messengerApi,
+  ngrokApi,
   settingsApi,
   teamApi,
   workspaceApi,
@@ -27,6 +28,7 @@ export const queryKeys = {
   conversations: ['conversations'] as const,
   channels: ['channels'] as const,
   messengerState: ['messenger-state'] as const,
+  ngrokStatus: ['ngrok-status'] as const,
   contacts: ['contacts'] as const,
   agents: ['agents'] as const,
   teams: ['teams'] as const,
@@ -157,6 +159,38 @@ export function useClearMessengerEventsMutation() {
   return useMutation({
     mutationFn: messengerApi.clearEvents,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.messengerState }),
+  });
+}
+
+export function useNgrokStatusQuery() {
+  return useQuery({
+    queryKey: queryKeys.ngrokStatus,
+    queryFn: ngrokApi.getStatus,
+    refetchInterval: 20_000,
+  });
+}
+
+export function useStartNgrokMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ngrokApi.start,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.ngrokStatus });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+    },
+  });
+}
+
+export function useStopNgrokMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ngrokApi.stop,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.ngrokStatus });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+    },
   });
 }
 

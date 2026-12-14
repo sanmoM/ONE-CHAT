@@ -21,6 +21,7 @@ import {
   DashboardMetrics,
   Message,
   MessengerServerState,
+  NgrokStatus,
   PaymentTransaction,
   SubscriptionState,
   Team,
@@ -224,6 +225,17 @@ export const messengerApi = {
     serverClient
       .patch<Conversation>(`/api/messenger/conversations/${conversationId}`, payload)
       .then((r) => r.data),
+};
+
+export const ngrokApi = {
+  getStatus: (): Promise<NgrokStatus> =>
+    httpClient.get<NgrokStatus>('/ngrok/status').then((r) => r.data),
+  start: (payload?: { authtoken?: string; domain?: string }): Promise<NgrokStatus> =>
+    httpClient
+      .post<NgrokStatus>('/ngrok/start', payload ?? {}, { timeout: 25000 })
+      .then((r) => r.data),
+  stop: (): Promise<NgrokStatus> =>
+    httpClient.post<NgrokStatus>('/ngrok/stop', {}).then((r) => r.data),
 };
 
 async function fetchMessengerStateSafe(): Promise<MessengerServerState | null> {

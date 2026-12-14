@@ -3,6 +3,7 @@ import { Express, Request, Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
+import { getPublicNgrokUrl } from '../services/ngrokTunnel';
 import { dataStore, StoredMessengerConfig } from '../store/dataStore';
 import { maskSecret, timingSafeStringEqual, verifyMetaSignature } from '../utils/crypto';
 import type { MessengerWebhookLogEntry } from '../types';
@@ -90,6 +91,7 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
     channel: buildMessengerChannelAccount(cfg, reqOrigin),
     config: {
       callbackPath: '/api/webhooks/messenger',
+      publicBaseUrl: reqOrigin || null,
       verifyToken: activeVerify,
       verifyTokenFromEnv: Boolean(process.env.MESSENGER_VERIFY_TOKEN?.trim()),
       pageId: cfg.pageId,
@@ -499,7 +501,8 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     const host = req.header('x-forwarded-host') || req.header('host');
     const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
     const origin = host ? `${proto}://${host}` : undefined;
-    const snapshot = await getMessengerSnapshot(workspaceId, origin);
+    const effectiveOrigin = getPublicNgrokUrl() || origin;
+    const snapshot = await getMessengerSnapshot(workspaceId, effectiveOrigin);
     return res.json(snapshot);
   });
 
@@ -539,7 +542,8 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
       const host = req.header('x-forwarded-host') || req.header('host');
       const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
       const origin = host ? `${proto}://${host}` : undefined;
-      return res.json(await getMessengerSnapshot(workspaceId, origin));
+      const effectiveOrigin = getPublicNgrokUrl() || origin;
+      return res.json(await getMessengerSnapshot(workspaceId, effectiveOrigin));
     }
   );
 

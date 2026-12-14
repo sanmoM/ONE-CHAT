@@ -13,9 +13,11 @@ import channelsRouter from './routes/channels';
 import contactsRouter from './routes/contacts';
 import { createInboxRouter } from './routes/inbox';
 import { registerMessengerRoutes } from './routes/messenger';
+import { createNgrokRouter } from './routes/ngrok';
 import settingsRouter from './routes/settings';
 import { createTeamRouter } from './routes/team';
 import workspacesRouter from './routes/workspaces';
+import { getNgrokStatus, initNgrokFromEnv, stopNgrokTunnel } from './services/ngrokTunnel';
 
 dotenv.config();
 
@@ -87,10 +89,15 @@ async function startServer() {
   );
 
   app.get('/api/health', (_req, res) => {
+    const ngrokStatus = getNgrokStatus();
     res.json({
       ok: true,
       service: 'relaydesk-backend',
       database: getMongoStatus(),
+      ngrok: {
+        active: ngrokStatus.active,
+        url: ngrokStatus.url,
+      },
     });
   });
 
@@ -105,6 +112,7 @@ async function startServer() {
   app.use('/api/v1/automations', createAutomationsRouter(io));
   app.use('/api/v1/billing', billingRouter);
   app.use('/api/v1/settings', settingsRouter);
+  app.use('/api/v1/ngrok', createNgrokRouter(io, PORT));
 
   // Official Facebook Messenger Webhooks & Management API
   registerMessengerRoutes(app, io, PORT);
@@ -115,6 +123,20 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`RelayDesk backend listening on http://0.0.0.0:${PORT}`);
+    void initNgrokFromEnv(PORT);
+  });
+
+  const shutdown = async () => {
+    await stopNgrokTunnel().catch(() => {});
+    httpServer.close(() => {
+      process.exit(0);
+    });
+  };
+  process.once('SIGINT', () => {
+    void shutdown();
+  });
+  process.once('SIGTERM', () => {
+    void shutdown();
   });
 }
 

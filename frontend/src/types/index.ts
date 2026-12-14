@@ -393,6 +393,7 @@ export interface MessengerWebhookLogEntry {
 
 export interface MessengerServerConfig {
   callbackPath: string;
+  publicBaseUrl?: string | null;
   verifyToken: string;
   verifyTokenFromEnv: boolean;
   pageId: string;
@@ -408,6 +409,16 @@ export interface MessengerServerConfig {
   verifiedAt: string | null;
   lastEventAt: string | null;
   disconnected: boolean;
+}
+
+export interface NgrokStatus {
+  active: boolean;
+  url: string | null;
+  domain: string | null;
+  hasEnvAuthtoken: boolean;
+  autostartEnabled: boolean;
+  startedAt: string | null;
+  error: string | null;
 }
 
 export interface MessengerServerState {
