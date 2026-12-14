@@ -19,6 +19,46 @@ declare global {
   }
 }
 
+export function getAllowedOrigins(): string[] {
+  const configured = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return configured;
+}
+
+export function isAllowedOrigin(origin: string | undefined, hostHeader?: string): boolean {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (hostHeader && parsed.host === hostHeader) {
+      return true;
+    }
+    const allowed = getAllowedOrigins();
+    if (allowed.some((entry) => entry === origin || entry === parsed.origin)) {
+      return true;
+    }
+    const appUrl = process.env.APP_URL?.trim();
+    if (appUrl && appUrl !== 'MY_APP_URL') {
+      try {
+        if (parsed.host === new URL(appUrl).host) return true;
+      } catch {
+        // Ignore invalid APP_URL
+      }
+    }
+    if (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '0.0.0.0'
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function verifyBearerSession(rawToken: string): Promise<AuthContext | null> {
   const payload = verifyAuthToken(rawToken);
   if (!payload || payload.kind === '2fa') {
@@ -68,16 +108,11 @@ export function requireSameOriginOrHeader(req: Request, res: Response, next: Nex
   const hasCustomHeader = req.header('x-requested-with') === 'XMLHttpRequest';
   const origin = req.header('origin');
   const host = req.header('x-forwarded-host') || req.header('host');
-  let originMatchesHost = false;
-  if (origin && host) {
-    try {
-      originMatchesHost = new URL(origin).host === host;
-    } catch {
-      originMatchesHost = false;
-    }
+  if (hasCustomHeader && (!origin || isAllowedOrigin(origin, host))) {
+    return next();
   }
-  if (!hasCustomHeader && !originMatchesHost) {
-    return res.status(403).json({ message: 'Forbidden cross-origin mutation request.' });
+  if (origin && isAllowedOrigin(origin, host)) {
+    return next();
   }
-  return next();
+  return res.status(403).json({ message: 'Forbidden cross-origin mutation request.' });
 }

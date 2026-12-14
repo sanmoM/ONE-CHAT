@@ -26,12 +26,13 @@ export interface ClientToServerEvents {
 }
 
 const SOCKET_URL = import.meta.env.VITE_WS_URL || '';
+const USE_MOCK_API = import.meta.env.VITE_USE_MOCK_API !== 'false';
 
 let socketInstance: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
 const seenNotificationIds = new Set<string>();
 
 export function isSocketLiveMode(): boolean {
-  return typeof window !== 'undefined';
+  return typeof window !== 'undefined' && (!USE_MOCK_API || Boolean(SOCKET_URL));
 }
 
 export function getSocketClient(): Socket<ServerToClientEvents, ClientToServerEvents> | null {

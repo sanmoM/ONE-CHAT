@@ -35,6 +35,7 @@ import {
   useVerifyChannelWebhookMutation,
 } from '@/hooks/useQueries';
 import { PLATFORM_SETUP_GUIDES, SetupGuideKey } from '@/data/channelSetupGuides';
+import { SERVER_ORIGIN } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { ChannelAccount, ChannelType } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -408,14 +409,14 @@ export function ChannelsPage() {
     (c) => (c.type === 'whatsapp' || c.type === 'instagram' || c.type === 'facebook') && c.status === 'connected'
   ).length;
 
-  const liveMessengerCallbackUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/webhooks/messenger`
-      : '/api/webhooks/messenger';
+  const apiBaseOrigin = SERVER_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '');
+  const liveMessengerCallbackUrl = apiBaseOrigin
+    ? `${apiBaseOrigin}/api/webhooks/messenger`
+    : '/api/webhooks/messenger';
 
   const resolveGuideCallbackUrl = (guideKey: SetupGuideKey, template: string) => {
-    if (guideKey === 'facebook' && typeof window !== 'undefined') {
-      return `${window.location.origin}${template}`;
+    if (guideKey === 'facebook' && apiBaseOrigin) {
+      return `${apiBaseOrigin}${template}`;
     }
     return template;
   };

@@ -51,10 +51,12 @@ import {
 
 /**
  * Phase 17 — Backend API Integration Layer
- * Defaults to live Node.js + MongoDB REST endpoints (/api/v1).
- * Set VITE_USE_MOCK_API="true" only when testing without a backend.
+ * Uses mock services in standalone frontend mode (VITE_USE_MOCK_API !== "false").
+ * Set VITE_USE_MOCK_API="false" alongside VITE_API_BASE_URL & VITE_SERVER_ORIGIN
+ * to connect to the separate Node.js + MongoDB backend (/backend).
  */
-export const USE_MOCK_API = import.meta.env.VITE_USE_MOCK_API === 'true';
+export const USE_MOCK_API = import.meta.env.VITE_USE_MOCK_API !== 'false';
+export const SERVER_ORIGIN = import.meta.env.VITE_SERVER_ORIGIN || '';
 
 export class ApiError extends Error {
   status: number;
@@ -69,7 +71,7 @@ export class ApiError extends Error {
 }
 
 export const httpClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
+  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000/api/v1',
   timeout: 12000,
   headers: {
     'Content-Type': 'application/json',
@@ -78,7 +80,7 @@ export const httpClient = axios.create({
 });
 
 const serverClient = axios.create({
-  baseURL: '',
+  baseURL: SERVER_ORIGIN,
   timeout: 12000,
   headers: {
     'Content-Type': 'application/json',
@@ -183,9 +185,22 @@ export const mockApi = {
     fullName: string;
     email: string;
     company: string;
-  }): Promise<{ message: string }> {
+  }): Promise<{
+    message: string;
+    token: string;
+    user: { id: string; name: string; email: string; workspaceId: string };
+  }> {
     await delay(220);
-    return { message: `Verification code sent to ${payload.email}` };
+    return {
+      message: `Workspace created for ${payload.company}`,
+      token: 'session_token_demo',
+      user: {
+        id: 'usr_demo',
+        name: payload.fullName,
+        email: payload.email,
+        workspaceId: 'ws_acme',
+      },
+    };
   },
 
   async verifyTwoFactor(code: string): Promise<{ token: string }> {
@@ -853,7 +868,17 @@ export const authApi = {
     user: { id: string; name: string; email: string; role: string; workspaceId: string };
   }> =>
     USE_MOCK_API
-      ? mockApi.login({ email: payload.email, password: payload.password }) as any
+      ? Promise.resolve({
+          token: 'session_token_demo',
+          requiresTwoFactor: false,
+          user: {
+            id: 'usr_demo',
+            name: payload.fullName,
+            email: payload.email,
+            role: 'Workspace Owner',
+            workspaceId: 'ws_acme',
+          },
+        })
       : httpClient.post('/auth/setup', payload).then((r) => r.data),
   login: (payload: {
     email: string;
@@ -865,7 +890,10 @@ export const authApi = {
     user: { id?: string; name: string; email: string; workspaceId?: string };
   }> =>
     USE_MOCK_API
-      ? mockApi.login(payload)
+      ? mockApi.login(payload).then((res) => ({
+          ...res,
+          requiresTwoFactor: Boolean(payload.requestTwoFactor || res.requiresTwoFactor),
+        }))
       : httpClient.post('/auth/login', payload).then((r) => r.data),
   register: (payload: {
     fullName: string;
@@ -885,18 +913,40 @@ export const authApi = {
       ? mockApi.verifyTwoFactor(code)
       : httpClient.post('/auth/2fa/verify', { code, challengeToken }).then((r) => r.data),
   forgotPassword: (email: string): Promise<{ ok: boolean; message: string }> =>
-    httpClient.post('/auth/forgot-password', { email }).then((r) => r.data),
+    USE_MOCK_API
+      ? Promise.resolve({
+          ok: true,
+          message: `Verification code sent to ${email}`,
+        })
+      : httpClient.post('/auth/forgot-password', { email }).then((r) => r.data),
   verifyOtp: (email: string, code: string): Promise<{ ok: boolean }> =>
-    httpClient.post('/auth/verify-otp', { email, code }).then((r) => r.data),
+    USE_MOCK_API
+      ? code.length === 6
+        ? Promise.resolve({ ok: true })
+        : Promise.reject(new ApiError('Invalid verification code.', 400))
+      : httpClient.post('/auth/verify-otp', { email, code }).then((r) => r.data),
   resetPassword: (payload: {
     email: string;
     password: string;
   }): Promise<{
     token: string;
     user: { id: string; name: string; email: string; workspaceId: string };
-  }> => httpClient.post('/auth/reset-password', payload).then((r) => r.data),
+  }> =>
+    USE_MOCK_API
+      ? Promise.resolve({
+          token: 'session_token_demo',
+          user: {
+            id: 'usr_demo',
+            name: payload.email.split('@')[0] || 'Workspace User',
+            email: payload.email,
+            workspaceId: 'ws_acme',
+          },
+        })
+      : httpClient.post('/auth/reset-password', payload).then((r) => r.data),
   logout: (): Promise<{ ok: boolean }> =>
-    httpClient.post('/auth/logout').then((r) => r.data),
+    USE_MOCK_API
+      ? Promise.resolve({ ok: true })
+      : httpClient.post('/auth/logout').then((r) => r.data),
 };
 
 export const workspaceApi = {
@@ -915,7 +965,33 @@ export const workspaceApi = {
 };
 
 export const messengerApi = {
-  getState: () => serverClient.get<MessengerServerState>('/api/messenger/state').then((r) => r.data),
+  getState: (): Promise<MessengerServerState> =>
+    USE_MOCK_API && !SERVER_ORIGIN
+      ? Promise.resolve({
+          channel: null,
+          config: {
+            callbackPath: '/api/webhooks/messenger',
+            verifyToken: '',
+            verifyTokenFromEnv: false,
+            pageId: '',
+            pageName: '',
+            metaAppId: '',
+            autoAssignTeam: 'Customer Operations',
+            hasAppSecret: false,
+            appSecretMasked: '',
+            appSecretFromEnv: false,
+            hasPageAccessToken: false,
+            pageAccessTokenMasked: '',
+            pageTokenFromEnv: false,
+            verifiedAt: null,
+            lastEventAt: null,
+            disconnected: false,
+          },
+          events: [],
+          conversations: [],
+          contacts: [],
+        })
+      : serverClient.get<MessengerServerState>('/api/messenger/state').then((r) => r.data),
   saveConfig: (payload: {
     pageId?: string;
     pageName?: string;
@@ -968,6 +1044,9 @@ export const messengerApi = {
 };
 
 async function fetchMessengerStateSafe(): Promise<MessengerServerState | null> {
+  if (USE_MOCK_API && !SERVER_ORIGIN) {
+    return null;
+  }
   try {
     return await messengerApi.getState();
   } catch {

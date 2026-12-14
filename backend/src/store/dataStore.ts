@@ -48,7 +48,7 @@ import type {
   Team,
   WebhookEndpointConfig,
   Workspace,
-} from '../../src/types';
+} from '../types';
 import {
   SEED_AGENTS,
   SEED_AI_SETTINGS,

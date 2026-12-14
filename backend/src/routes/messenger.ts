@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
 import { dataStore, StoredMessengerConfig } from '../store/dataStore';
 import { maskSecret, timingSafeStringEqual, verifyMetaSignature } from '../utils/crypto';
-import type { MessengerWebhookLogEntry } from '../../src/types';
+import type { MessengerWebhookLogEntry } from '../types';
 
 function getActiveVerifyToken(cfg: StoredMessengerConfig): string {
   return process.env.MESSENGER_VERIFY_TOKEN?.trim() || cfg.verifyToken;

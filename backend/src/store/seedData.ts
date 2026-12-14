@@ -17,7 +17,7 @@ import {
   Team,
   WebhookEndpointConfig,
   Workspace,
-} from '../../src/types';
+} from '../types';
 
 const now = Date.now();
 const minsAgo = (m: number) => new Date(now - m * 60_000).toISOString();
