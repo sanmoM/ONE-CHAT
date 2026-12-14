@@ -41,6 +41,7 @@ import {
   ConversationStatus,
   DashboardMetrics,
   Message,
+  MessengerServerState,
   PaymentTransaction,
   SubscriptionState,
   Team,
@@ -50,10 +51,10 @@ import {
 
 /**
  * Phase 17 — Backend API Integration Layer
- * Switches seamlessly between mock services during UI development (VITE_USE_MOCK_API !== "false")
- * and live REST endpoints at VITE_API_BASE_URL without storing provider secrets in frontend code.
+ * Defaults to live Node.js + MongoDB REST endpoints (/api/v1).
+ * Set VITE_USE_MOCK_API="true" only when testing without a backend.
  */
-export const USE_MOCK_API = import.meta.env.VITE_USE_MOCK_API !== 'false';
+export const USE_MOCK_API = import.meta.env.VITE_USE_MOCK_API === 'true';
 
 export class ApiError extends Error {
   status: number;
@@ -72,10 +73,31 @@ export const httpClient = axios.create({
   timeout: 12000,
   headers: {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  },
+});
+
+const serverClient = axios.create({
+  baseURL: '',
+  timeout: 12000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   },
 });
 
 httpClient.interceptors.request.use((config) => {
+  const { authToken, activeWorkspaceId } = useAppStore.getState();
+  if (authToken) {
+    config.headers.Authorization = `Bearer ${authToken}`;
+  }
+  if (activeWorkspaceId) {
+    config.headers['X-Workspace-Id'] = activeWorkspaceId;
+  }
+  return config;
+});
+
+serverClient.interceptors.request.use((config) => {
   const { authToken, activeWorkspaceId } = useAppStore.getState();
   if (authToken) {
     config.headers.Authorization = `Bearer ${authToken}`;
@@ -94,7 +116,22 @@ httpClient.interceptors.response.use(
       error.response?.data?.message ||
       error.message ||
       'Unable to reach workspace API server.';
-    if (status === 401) {
+    if (status === 401 && useAppStore.getState().isAuthenticated) {
+      useAppStore.getState().signOut();
+    }
+    return Promise.reject(new ApiError(message, status, error.response?.data?.code));
+  }
+);
+
+serverClient.interceptors.response.use(
+  (response) => response,
+  (error: AxiosError<{ message?: string; code?: string }>) => {
+    const status = error.response?.status ?? 500;
+    const message =
+      error.response?.data?.message ||
+      error.message ||
+      'Unable to reach server API.';
+    if (status === 401 && useAppStore.getState().isAuthenticated) {
       useAppStore.getState().signOut();
     }
     return Promise.reject(new ApiError(message, status, error.response?.data?.code));
@@ -486,14 +523,14 @@ export const mockApi = {
         ['instagram_basic', 'instagram_manage_messages', 'pages_manage_metadata']
       );
     }
-    if (payload.enableFacebook) {
+    if (payload.enableFacebook && (payload.facebookPageId || payload.facebookPageName)) {
       upsertMeta(
         'facebook',
         'Facebook Messenger',
-        payload.facebookPageName || 'Northstar Official Page',
+        payload.facebookPageName || 'Facebook Messenger',
         'Facebook Page ID',
-        payload.facebookPageId || '109284756120394',
-        ['pages_messaging', 'pages_show_list', 'pages_read_engagement']
+        payload.facebookPageId || '',
+        ['pages_messaging', 'pages_show_list', 'pages_manage_metadata']
       );
     }
 
@@ -802,10 +839,30 @@ export const mockApi = {
  * Routes to backend REST endpoints when VITE_USE_MOCK_API="false", or mockApi during UI development.
  */
 export const authApi = {
-  login: (payload: { email: string; password: string }): Promise<{
+  getStatus: (): Promise<{ hasUsers: boolean; requiresSetup: boolean }> =>
+    USE_MOCK_API
+      ? Promise.resolve({ hasUsers: false, requiresSetup: true })
+      : httpClient.get('/auth/status').then((r) => r.data),
+  setupOwner: (payload: {
+    fullName: string;
+    email: string;
+    password: string;
+  }): Promise<{
     token: string;
     requiresTwoFactor: boolean;
-    user: { name: string; email: string };
+    user: { id: string; name: string; email: string; role: string; workspaceId: string };
+  }> =>
+    USE_MOCK_API
+      ? mockApi.login({ email: payload.email, password: payload.password }) as any
+      : httpClient.post('/auth/setup', payload).then((r) => r.data),
+  login: (payload: {
+    email: string;
+    password: string;
+    requestTwoFactor?: boolean;
+  }): Promise<{
+    token: string;
+    requiresTwoFactor: boolean;
+    user: { id?: string; name: string; email: string; workspaceId?: string };
   }> =>
     USE_MOCK_API
       ? mockApi.login(payload)
@@ -815,14 +872,31 @@ export const authApi = {
     email: string;
     company: string;
     password: string;
-  }): Promise<{ message: string }> =>
+  }): Promise<{
+    message: string;
+    token?: string;
+    user?: { id: string; name: string; email: string; workspaceId: string };
+  }> =>
     USE_MOCK_API
       ? mockApi.register(payload)
       : httpClient.post('/auth/register', payload).then((r) => r.data),
-  verifyTwoFactor: (code: string): Promise<{ token: string }> =>
+  verifyTwoFactor: (code: string, challengeToken?: string): Promise<{ token: string }> =>
     USE_MOCK_API
       ? mockApi.verifyTwoFactor(code)
-      : httpClient.post('/auth/2fa/verify', { code }).then((r) => r.data),
+      : httpClient.post('/auth/2fa/verify', { code, challengeToken }).then((r) => r.data),
+  forgotPassword: (email: string): Promise<{ ok: boolean; message: string }> =>
+    httpClient.post('/auth/forgot-password', { email }).then((r) => r.data),
+  verifyOtp: (email: string, code: string): Promise<{ ok: boolean }> =>
+    httpClient.post('/auth/verify-otp', { email, code }).then((r) => r.data),
+  resetPassword: (payload: {
+    email: string;
+    password: string;
+  }): Promise<{
+    token: string;
+    user: { id: string; name: string; email: string; workspaceId: string };
+  }> => httpClient.post('/auth/reset-password', payload).then((r) => r.data),
+  logout: (): Promise<{ ok: boolean }> =>
+    httpClient.post('/auth/logout').then((r) => r.data),
 };
 
 export const workspaceApi = {
@@ -840,63 +914,209 @@ export const workspaceApi = {
       : httpClient.post<Workspace>('/workspaces', payload).then((r) => r.data),
 };
 
+export const messengerApi = {
+  getState: () => serverClient.get<MessengerServerState>('/api/messenger/state').then((r) => r.data),
+  saveConfig: (payload: {
+    pageId?: string;
+    pageName?: string;
+    metaAppId?: string;
+    verifyToken?: string;
+    autoAssignTeam?: string;
+    appSecret?: string;
+    pageAccessToken?: string;
+    clearAppSecret?: boolean;
+    clearPageAccessToken?: boolean;
+    disconnected?: boolean;
+  }) => serverClient.put<MessengerServerState>('/api/messenger/config', payload).then((r) => r.data),
+  testVerify: () =>
+    serverClient
+      .post<{ ok: boolean; status: number; message: string }>('/api/messenger/test-verify')
+      .then((r) => r.data),
+  clearEvents: () => serverClient.delete<{ ok: boolean }>('/api/messenger/events').then((r) => r.data),
+  replyConversation: (
+    conversationId: string,
+    payload: {
+      content: string;
+      senderName: string;
+      senderAvatar?: string;
+      isInternalNote?: boolean;
+    }
+  ) =>
+    serverClient
+      .post<{
+        conversation: Conversation;
+        metaDelivered: boolean;
+        metaMessageId?: string;
+        warning?: string;
+      }>(`/api/messenger/conversations/${conversationId}/reply`, payload)
+      .then((r) => r.data),
+  updateConversationMeta: (
+    conversationId: string,
+    payload: {
+      status?: ConversationStatus;
+      priority?: Conversation['priority'];
+      important?: boolean;
+      isSpam?: boolean;
+      assignedAgentId?: string | null;
+      assignedTeam?: string;
+      tags?: string[];
+    }
+  ) =>
+    serverClient
+      .patch<Conversation>(`/api/messenger/conversations/${conversationId}`, payload)
+      .then((r) => r.data),
+};
+
+async function fetchMessengerStateSafe(): Promise<MessengerServerState | null> {
+  try {
+    return await messengerApi.getState();
+  } catch {
+    return null;
+  }
+}
+
 export const channelApi = {
-  list: () =>
-    USE_MOCK_API
-      ? mockApi.getChannels()
-      : httpClient.get<ChannelAccount[]>('/channels').then((r) => r.data),
-  create: (payload: Parameters<typeof mockApi.createChannel>[0]) =>
-    USE_MOCK_API
+  list: async () => {
+    const base = USE_MOCK_API
+      ? await mockApi.getChannels()
+      : await httpClient.get<ChannelAccount[]>('/channels').then((r) => r.data);
+    const ms = await fetchMessengerStateSafe();
+    const withoutFakeFb = base.filter((c) => c.type !== 'facebook');
+    return ms?.channel ? [ms.channel, ...withoutFakeFb] : withoutFakeFb;
+  },
+  create: async (payload: Parameters<typeof mockApi.createChannel>[0]) => {
+    if (payload.type === 'facebook') {
+      const ms = await messengerApi.saveConfig({
+        pageId: payload.platformIdValue || '',
+        pageName: payload.handle || payload.name,
+        metaAppId: payload.metaAppId,
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected: false,
+      });
+      if (ms.channel) return ms.channel;
+    }
+    return USE_MOCK_API
       ? mockApi.createChannel(payload)
-      : httpClient.post<ChannelAccount>('/channels', payload).then((r) => r.data),
-  update: (payload: Parameters<typeof mockApi.updateChannel>[0]) =>
-    USE_MOCK_API
+      : httpClient.post<ChannelAccount>('/channels', payload).then((r) => r.data);
+  },
+  update: async (payload: Parameters<typeof mockApi.updateChannel>[0]) => {
+    if (payload.id === 'ch_fb_live') {
+      const ms = await messengerApi.saveConfig({
+        pageId: payload.platformIdValue,
+        pageName: payload.handle,
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected:
+          payload.status === 'disconnected'
+            ? true
+            : payload.status === 'connected'
+            ? false
+            : undefined,
+      });
+      if (ms.channel) return ms.channel;
+    }
+    return USE_MOCK_API
       ? mockApi.updateChannel(payload)
-      : httpClient.patch<ChannelAccount>(`/channels/${payload.id}`, payload).then((r) => r.data),
-  verifyWebhook: (id: string) =>
-    USE_MOCK_API
+      : httpClient.patch<ChannelAccount>(`/channels/${payload.id}`, payload).then((r) => r.data);
+  },
+  verifyWebhook: async (id: string) => {
+    if (id === 'ch_fb_live') {
+      const res = await messengerApi.testVerify();
+      const ms = await messengerApi.getState();
+      if (!ms.channel) {
+        throw new ApiError('Configure your Messenger Webhook settings first.', 400);
+      }
+      return {
+        ok: res.ok,
+        channel: ms.channel,
+        message: res.message,
+      };
+    }
+    return USE_MOCK_API
       ? mockApi.verifyChannelWebhook(id)
       : httpClient
           .post<{ ok: boolean; channel: ChannelAccount; message: string }>(
             `/channels/${id}/verify-webhook`
           )
-          .then((r) => r.data),
-  connectMetaSuite: (payload: Parameters<typeof mockApi.connectMetaSuite>[0]) =>
-    USE_MOCK_API
-      ? mockApi.connectMetaSuite(payload)
-      : httpClient.post<ChannelAccount[]>('/channels/meta-suite', payload).then((r) => r.data),
+          .then((r) => r.data);
+  },
+  connectMetaSuite: async (payload: Parameters<typeof mockApi.connectMetaSuite>[0]) => {
+    const results: ChannelAccount[] = [];
+    if (payload.enableFacebook) {
+      const ms = await messengerApi.saveConfig({
+        pageId: payload.facebookPageId || '',
+        pageName: payload.facebookPageName || '',
+        metaAppId: payload.metaAppId,
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected: false,
+      });
+      if (ms.channel) results.push(ms.channel);
+    }
+    const others = USE_MOCK_API
+      ? await mockApi.connectMetaSuite({ ...payload, enableFacebook: false })
+      : await httpClient.post<ChannelAccount[]>('/channels/meta-suite', payload).then((r) => r.data);
+    return [...results, ...others];
+  },
 };
 
 export const inboxApi = {
-  listConversations: () =>
-    USE_MOCK_API
-      ? mockApi.getConversations()
-      : httpClient.get<Conversation[]>('/inbox/conversations').then((r) => r.data),
-  sendMessage: (payload: Parameters<typeof mockApi.sendMessage>[0]) =>
-    USE_MOCK_API
+  listConversations: async () => {
+    const base = USE_MOCK_API
+      ? await mockApi.getConversations()
+      : await httpClient.get<Conversation[]>('/inbox/conversations').then((r) => r.data);
+    const ms = await fetchMessengerStateSafe();
+    const liveFb = ms?.conversations ?? [];
+    return [...liveFb, ...base.filter((c) => c.channel !== 'facebook')];
+  },
+  sendMessage: async (
+    payload: Parameters<typeof mockApi.sendMessage>[0]
+  ): Promise<Conversation & { metaWarning?: string; metaDelivered?: boolean }> => {
+    if (payload.conversationId.startsWith('conv_fb_')) {
+      const res = await messengerApi.replyConversation(payload.conversationId, {
+        content: payload.content,
+        senderName: payload.senderName,
+        senderAvatar: payload.senderAvatar,
+        isInternalNote: payload.isInternalNote,
+      });
+      return {
+        ...res.conversation,
+        metaWarning: res.warning,
+        metaDelivered: res.metaDelivered,
+      };
+    }
+    return USE_MOCK_API
       ? mockApi.sendMessage(payload)
       : httpClient
           .post<Conversation>(`/inbox/conversations/${payload.conversationId}/messages`, payload)
-          .then((r) => r.data),
+          .then((r) => r.data);
+  },
   simulateIncomingReply: (conversationId: string) =>
     USE_MOCK_API
       ? mockApi.simulateIncomingCustomerReply(conversationId)
       : httpClient
           .post<Conversation>(`/inbox/conversations/${conversationId}/simulate`)
           .then((r) => r.data),
-  updateMeta: (payload: Parameters<typeof mockApi.updateConversationMeta>[0]) =>
-    USE_MOCK_API
+  updateMeta: (payload: Parameters<typeof mockApi.updateConversationMeta>[0]) => {
+    if (payload.conversationId.startsWith('conv_fb_')) {
+      const { conversationId, ...rest } = payload;
+      return messengerApi.updateConversationMeta(conversationId, rest);
+    }
+    return USE_MOCK_API
       ? mockApi.updateConversationMeta(payload)
       : httpClient
           .patch<Conversation>(`/inbox/conversations/${payload.conversationId}`, payload)
-          .then((r) => r.data),
+          .then((r) => r.data);
+  },
 };
 
 export const contactApi = {
-  list: () =>
-    USE_MOCK_API
-      ? mockApi.getContacts()
-      : httpClient.get<Contact[]>('/contacts').then((r) => r.data),
+  list: async () => {
+    const base = USE_MOCK_API
+      ? await mockApi.getContacts()
+      : await httpClient.get<Contact[]>('/contacts').then((r) => r.data);
+    const ms = await fetchMessengerStateSafe();
+    const liveContacts = ms?.contacts ?? [];
+    return [...liveContacts, ...base];
+  },
   create: (payload: Parameters<typeof mockApi.createContact>[0]) =>
     USE_MOCK_API
       ? mockApi.createContact(payload)

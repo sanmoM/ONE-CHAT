@@ -187,7 +187,7 @@ export function InboxPage() {
     const attachment = pendingAttachment ?? undefined;
     setDraftText('');
     setPendingAttachment(null);
-    await sendMessage.mutateAsync({
+    const result = await sendMessage.mutateAsync({
       conversationId: activeConversation.id,
       content: text,
       senderName: currentUser.name,
@@ -195,6 +195,18 @@ export function InboxPage() {
       isInternalNote: composerMode === 'note',
       attachment,
     });
+    if (result.metaWarning) {
+      pushToast({
+        title: 'Messenger reply not delivered to Facebook',
+        description: result.metaWarning,
+        variant: 'error',
+      });
+    } else if (result.metaDelivered) {
+      pushToast({
+        title: 'Delivered via Meta Messenger API',
+        variant: 'success',
+      });
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -484,15 +496,21 @@ export function InboxPage() {
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => simulateReply.mutate(activeConversation.id)}
-                  disabled={simulateReply.isPending}
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                  Simulate
-                </Button>
+                {activeConversation.id.startsWith('conv_fb_') ? (
+                  <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 px-2">
+                    Live Messenger Webhook
+                  </span>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => simulateReply.mutate(activeConversation.id)}
+                    disabled={simulateReply.isPending}
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    Simulate
+                  </Button>
+                )}
 
                 {/* Important Star Toggle */}
                 <Button

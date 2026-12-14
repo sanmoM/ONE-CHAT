@@ -106,7 +106,7 @@ export const useAppStore = create<AppState>()(
           return { theme };
         }),
 
-      isAuthenticated: true,
+      isAuthenticated: false,
       authToken: null,
       setAuthToken: (authToken) => set({ authToken }),
       authMode: 'login',

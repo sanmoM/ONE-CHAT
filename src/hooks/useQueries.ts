@@ -6,6 +6,7 @@ import {
   channelApi,
   contactApi,
   inboxApi,
+  messengerApi,
   settingsApi,
   teamApi,
   workspaceApi,
@@ -25,6 +26,7 @@ export const queryKeys = {
   workspaces: ['workspaces'] as const,
   conversations: ['conversations'] as const,
   channels: ['channels'] as const,
+  messengerState: ['messenger-state'] as const,
   contacts: ['contacts'] as const,
   agents: ['agents'] as const,
   teams: ['teams'] as const,
@@ -121,7 +123,48 @@ export function useConnectMetaSuiteMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: channelApi.connectMetaSuite,
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.channels }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+    },
+  });
+}
+
+export function useMessengerStateQuery() {
+  return useQuery({
+    queryKey: queryKeys.messengerState,
+    queryFn: messengerApi.getState,
+    refetchInterval: 15_000,
+  });
+}
+
+export function useSaveMessengerConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: messengerApi.saveConfig,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+    },
+  });
+}
+
+export function useTestMessengerVerifyMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: messengerApi.testVerify,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+    },
+  });
+}
+
+export function useClearMessengerEventsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: messengerApi.clearEvents,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.messengerState }),
   });
 }
 

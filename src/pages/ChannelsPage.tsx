@@ -19,13 +19,18 @@ import {
   Search,
   Settings2,
   ShieldCheck,
+  Trash2,
   Webhook,
 } from 'lucide-react';
 import {
   useChannelsQuery,
+  useClearMessengerEventsMutation,
   useConnectMetaSuiteMutation,
   useCreateChannelMutation,
+  useMessengerStateQuery,
+  useSaveMessengerConfigMutation,
   useTeamsQuery,
+  useTestMessengerVerifyMutation,
   useUpdateChannelMutation,
   useVerifyChannelWebhookMutation,
 } from '@/hooks/useQueries';
@@ -76,8 +81,8 @@ const DEFAULT_ADD_VALUES: Record<ChannelType, { name: string; handle: string; pl
   },
   facebook: {
     name: 'Facebook Messenger',
-    handle: 'Northstar Official Page',
-    platformIdValue: '109284756120394',
+    handle: '',
+    platformIdValue: '',
   },
   telegram: {
     name: 'Telegram Support Bot',
@@ -104,13 +109,19 @@ const DEFAULT_ADD_VALUES: Record<ChannelType, { name: string; handle: string; pl
 export function ChannelsPage() {
   const { data: channels = [] } = useChannelsQuery();
   const { data: teams = [] } = useTeamsQuery();
+  const { data: messengerState } = useMessengerStateQuery();
   const createChannel = useCreateChannelMutation();
   const updateChannel = useUpdateChannelMutation();
   const verifyWebhook = useVerifyChannelWebhookMutation();
   const connectMetaSuite = useConnectMetaSuiteMutation();
+  const saveMessengerConfig = useSaveMessengerConfigMutation();
+  const testMessengerVerify = useTestMessengerVerifyMutation();
+  const clearMessengerEvents = useClearMessengerEventsMutation();
   const { pushToast, setActiveSection } = useAppStore();
 
-  const [pageTab, setPageTab] = useState<'accounts' | 'guides' | 'meta-hub'>('accounts');
+  const [pageTab, setPageTab] = useState<'accounts' | 'messenger-live' | 'guides' | 'meta-hub'>(
+    'accounts'
+  );
   const [selectedGuideKey, setSelectedGuideKey] = useState<SetupGuideKey>('meta_suite');
 
   const [filter, setFilter] = useState<'all' | 'connected' | 'attention' | 'disconnected'>('all');
@@ -151,8 +162,18 @@ export function ChannelsPage() {
   const [igAccountId, setIgAccountId] = useState('17841405793187218');
   const [igHandle, setIgHandle] = useState('@northstar.studio');
   const [enableFacebook, setEnableFacebook] = useState(true);
-  const [fbPageId, setFbPageId] = useState('109284756120394');
-  const [fbPageName, setFbPageName] = useState('Northstar Official Page');
+  const [fbPageId, setFbPageId] = useState('');
+  const [fbPageName, setFbPageName] = useState('');
+
+  // Live Messenger Webhook configuration state
+  const [msPageId, setMsPageId] = useState('');
+  const [msPageName, setMsPageName] = useState('');
+  const [msMetaAppId, setMsMetaAppId] = useState('');
+  const [msVerifyToken, setMsVerifyToken] = useState('');
+  const [msTeam, setMsTeam] = useState('Customer Operations');
+  const [msAppSecretInput, setMsAppSecretInput] = useState('');
+  const [msPageTokenInput, setMsPageTokenInput] = useState('');
+  const [msTestBanner, setMsTestBanner] = useState<{ ok: boolean; message: string } | null>(null);
 
   const form = useForm<z.infer<typeof addChannelSchema>>({
     resolver: zodResolver(addChannelSchema),
@@ -179,6 +200,21 @@ export function ChannelsPage() {
     setTransientTokenInput('');
     setWebhookTestResult(null);
   }, [activeDetail?.id]);
+
+  useEffect(() => {
+    if (!messengerState?.config) return;
+    setMsPageId(messengerState.config.pageId || '');
+    setMsPageName(messengerState.config.pageName || '');
+    setMsMetaAppId(messengerState.config.metaAppId || '');
+    setMsVerifyToken(messengerState.config.verifyToken || '');
+    setMsTeam(messengerState.config.autoAssignTeam || 'Customer Operations');
+  }, [
+    messengerState?.config?.pageId,
+    messengerState?.config?.pageName,
+    messengerState?.config?.metaAppId,
+    messengerState?.config?.verifyToken,
+    messengerState?.config?.autoAssignTeam,
+  ]);
 
   const copyText = (key: string, value: string, label: string) => {
     navigator.clipboard?.writeText(value);
@@ -212,8 +248,33 @@ export function ChannelsPage() {
 
   const handleOAuthConnect = form.handleSubmit(async (values) => {
     setOauthStep('authorizing');
-    await new Promise((r) => setTimeout(r, 650));
     const guide = PLATFORM_SETUP_GUIDES[values.type as ChannelType];
+
+    if (values.type === 'facebook') {
+      const ms = await saveMessengerConfig.mutateAsync({
+        pageId: values.platformIdValue?.trim() || '',
+        pageName: values.handle.trim() || values.name.trim(),
+        autoAssignTeam: values.autoAssignTeam,
+        pageAccessToken: addTransientToken.trim() || undefined,
+        disconnected: false,
+      });
+      setAddTransientToken('');
+      setOauthResult(
+        ms.config.verifiedAt
+          ? {
+              ok: true,
+              message: `Facebook Page saved and Messenger Webhook is verified (${liveMessengerCallbackUrl}).`,
+            }
+          : {
+              ok: false,
+              message: `Page saved on server. Open the Messenger Webhook (Live) tab to copy your Callback URL and Verify Token into Meta for Developers.`,
+            }
+      );
+      setOauthStep('callback');
+      return;
+    }
+
+    await new Promise((r) => setTimeout(r, 450));
     await createChannel.mutateAsync({
       type: values.type as ChannelType,
       name: values.name,
@@ -347,6 +408,48 @@ export function ChannelsPage() {
     (c) => (c.type === 'whatsapp' || c.type === 'instagram' || c.type === 'facebook') && c.status === 'connected'
   ).length;
 
+  const liveMessengerCallbackUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/webhooks/messenger`
+      : '/api/webhooks/messenger';
+
+  const resolveGuideCallbackUrl = (guideKey: SetupGuideKey, template: string) => {
+    if (guideKey === 'facebook' && typeof window !== 'undefined') {
+      return `${window.location.origin}${template}`;
+    }
+    return template;
+  };
+
+  const handleSaveMessengerLive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveMessengerConfig.mutateAsync({
+      pageId: msPageId.trim(),
+      pageName: msPageName.trim(),
+      metaAppId: msMetaAppId.trim(),
+      verifyToken: msVerifyToken.trim() || undefined,
+      autoAssignTeam: msTeam,
+      appSecret: msAppSecretInput.trim() || undefined,
+      pageAccessToken: msPageTokenInput.trim() || undefined,
+    });
+    setMsAppSecretInput('');
+    setMsPageTokenInput('');
+    pushToast({
+      title: 'Messenger Webhook configuration saved',
+      description: 'Verify token, Page metadata, and server credentials updated.',
+      variant: 'success',
+    });
+  };
+
+  const handleTestMessengerVerify = async () => {
+    const res = await testMessengerVerify.mutateAsync();
+    setMsTestBanner({ ok: res.ok, message: res.message });
+    pushToast({
+      title: res.ok ? 'Webhook verification passed' : 'Webhook verification failed',
+      description: res.message,
+      variant: res.ok ? 'success' : 'error',
+    });
+  };
+
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-6">
       {/* Page Header */}
@@ -356,11 +459,15 @@ export function ChannelsPage() {
             Channel Management & Platform Setup
           </h2>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Configure WhatsApp, Instagram, Messenger, Telegram, Website Chat, TikTok, LinkedIn, and unified Meta Graph webhooks.
+            Configure WhatsApp, Instagram, live Messenger Webhook, Telegram, Website Chat, TikTok, LinkedIn, and Meta Graph integrations.
           </p>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          <Button variant="outline" size="sm" onClick={() => setPageTab('messenger-live')}>
+            <Webhook className="h-4 w-4" />
+            Messenger Webhook
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setActiveSection('widget')}>
             <MessageSquareCode className="h-4 w-4" />
             Website Widget Settings
@@ -387,6 +494,11 @@ export function ChannelsPage() {
           onChange={setPageTab}
           options={[
             { id: 'accounts', label: 'Connected Accounts', count: channels.length },
+            {
+              id: 'messenger-live',
+              label: 'Messenger Webhook (Live)',
+              count: messengerState?.events.length ?? 0,
+            },
             { id: 'guides', label: 'How to Configure (All 8 Platforms)', count: GUIDE_ORDER.length },
             { id: 'meta-hub', label: 'Meta All-Platform Chat', count: metaChannelsCount },
           ]}
@@ -593,7 +705,358 @@ export function ChannelsPage() {
         </div>
       )}
 
-      {/* TAB 2: PLATFORM SETUP GUIDES (HOW TO CONFIGURE ALL PLATFORMS) */}
+      {/* TAB 2: LIVE FACEBOOK MESSENGER WEBHOOK SETUP & EVENT MONITOR */}
+      {pageTab === 'messenger-live' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left: Live Webhook Configuration */}
+          <form
+            onSubmit={handleSaveMessengerLive}
+            className="lg:col-span-7 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
+                  <ChannelIcon channel="facebook" className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Facebook Messenger Live Webhook
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Real Meta GET challenge verification, HMAC-SHA256 signature validation, and Graph Send API.
+                  </p>
+                </div>
+              </div>
+              <StatusIndicator
+                tone={messengerState?.config.verifiedAt ? 'success' : 'warning'}
+                label={messengerState?.config.verifiedAt ? 'Webhook Verified' : 'Awaiting Meta Verify'}
+              />
+            </div>
+
+            {/* Callback URL & Verify Token */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Meta Webhook Callback URL (Paste in Meta for Developers)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('ms-cb', liveMessengerCallbackUrl, 'Messenger Callback URL')}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    {copiedKey === 'ms-cb' ? (
+                      <>
+                        <Check className="h-3 w-3" /> Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" /> Copy URL
+                      </>
+                    )}
+                  </button>
+                </div>
+                <code className="block rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs text-slate-800 dark:text-slate-200 break-all">
+                  {liveMessengerCallbackUrl}
+                </code>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Verify Token (hub.verify_token)
+                  </label>
+                  <div className="flex items-center gap-3">
+                    {!messengerState?.config.verifyTokenFromEnv && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const bytes = new Uint8Array(12);
+                          crypto.getRandomValues(bytes);
+                          const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+                          setMsVerifyToken(token);
+                        }}
+                        className="text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                      >
+                        Regenerate
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => copyText('ms-vt', msVerifyToken, 'Verify Token')}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {copiedKey === 'ms-vt' ? (
+                        <>
+                          <Check className="h-3 w-3" /> Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" /> Copy Token
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <Input
+                  className="font-mono text-xs"
+                  value={msVerifyToken}
+                  disabled={messengerState?.config.verifyTokenFromEnv}
+                  onChange={(e) => setMsVerifyToken(e.target.value)}
+                  placeholder="Enter verify token to match Meta Developer Console"
+                />
+                {messengerState?.config.verifyTokenFromEnv && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Controlled by server environment variable MESSENGER_VERIFY_TOKEN.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Page Metadata */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Facebook Page ID
+                </label>
+                <Input
+                  className="font-mono text-xs"
+                  value={msPageId}
+                  onChange={(e) => setMsPageId(e.target.value)}
+                  placeholder="Enter your Facebook Page ID"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Page Display Name
+                </label>
+                <Input
+                  value={msPageName}
+                  onChange={(e) => setMsPageName(e.target.value)}
+                  placeholder="Your Facebook Page name"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Meta App ID (Optional)
+                </label>
+                <Input
+                  className="font-mono text-xs"
+                  value={msMetaAppId}
+                  onChange={(e) => setMsMetaAppId(e.target.value)}
+                  placeholder="App ID from developers.facebook.com"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Default Routing Team
+                </label>
+                <Select value={msTeam} onChange={(e) => setMsTeam(e.target.value)}>
+                  {teamOptions.map((teamName) => (
+                    <option key={teamName} value={teamName}>
+                      {teamName}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
+            {/* Server-Side Secrets Vault Inputs */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
+                  Server-Side Meta Credentials (Never stored in browser)
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Meta App Secret (for X-Hub-Signature-256 verification)
+                  </label>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-mono text-slate-500">
+                      {messengerState?.config.hasAppSecret
+                        ? `Saved (${messengerState.config.appSecretMasked})`
+                        : 'Not set'}
+                    </span>
+                    {messengerState?.config.hasAppSecret && !messengerState.config.appSecretFromEnv && (
+                      <button
+                        type="button"
+                        onClick={() => saveMessengerConfig.mutate({ clearAppSecret: true })}
+                        className="text-red-600 hover:underline cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={msAppSecretInput}
+                  disabled={messengerState?.config.appSecretFromEnv}
+                  onChange={(e) => setMsAppSecretInput(e.target.value)}
+                  placeholder={
+                    messengerState?.config.hasAppSecret
+                      ? 'Leave blank to keep existing App Secret'
+                      : 'Paste Meta App Secret to enforce signature verification'
+                  }
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Page Access Token (for sending replies from Inbox)
+                  </label>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-mono text-slate-500">
+                      {messengerState?.config.hasPageAccessToken
+                        ? `Saved (${messengerState.config.pageAccessTokenMasked})`
+                        : 'Not set'}
+                    </span>
+                    {messengerState?.config.hasPageAccessToken &&
+                      !messengerState.config.pageTokenFromEnv && (
+                        <button
+                          type="button"
+                          onClick={() => saveMessengerConfig.mutate({ clearPageAccessToken: true })}
+                          className="text-red-600 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                  </div>
+                </div>
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={msPageTokenInput}
+                  disabled={messengerState?.config.pageTokenFromEnv}
+                  onChange={(e) => setMsPageTokenInput(e.target.value)}
+                  placeholder={
+                    messengerState?.config.hasPageAccessToken
+                      ? 'Leave blank to keep existing Page Access Token'
+                      : 'Paste Page Access Token from Messenger > API Setup'
+                  }
+                />
+              </div>
+            </div>
+
+            {msTestBanner && (
+              <div
+                className={cn(
+                  'rounded-lg border p-3 text-xs flex items-start gap-2',
+                  msTestBanner.ok
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300'
+                    : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300'
+                )}
+              >
+                {msTestBanner.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                )}
+                <span>{msTestBanner.message}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleTestMessengerVerify}
+                disabled={testMessengerVerify.isPending}
+              >
+                <Activity className="h-4 w-4" />
+                {testMessengerVerify.isPending ? 'Testing GET...' : 'Test GET Verification'}
+              </Button>
+              <Button type="submit" disabled={saveMessengerConfig.isPending}>
+                <Webhook className="h-4 w-4" />
+                {saveMessengerConfig.isPending ? 'Saving...' : 'Save Messenger Config'}
+              </Button>
+            </div>
+          </form>
+
+          {/* Right: Live Incoming Webhook Event Log */}
+          <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Live Webhook Deliveries
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Real GET challenges & POST events received by this server
+                </p>
+              </div>
+              {(messengerState?.events.length ?? 0) > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => clearMessengerEvents.mutate()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear
+                </Button>
+              )}
+            </div>
+
+            {!messengerState?.events.length ? (
+              <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center space-y-2">
+                <Webhook className="h-6 w-6 text-slate-400 mx-auto" />
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  No Messenger webhook traffic yet
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Paste the Callback URL & Verify Token into Meta for Developers and click <strong>Verify and Save</strong> or send a message to your Page — events appear here live.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+                {messengerState.events.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusIndicator
+                        tone={ev.ok ? 'success' : 'danger'}
+                        label={ev.kind.toUpperCase()}
+                      />
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                        {ev.timestamp.slice(11, 19)} UTC
+                      </span>
+                    </div>
+                    <p className="font-medium text-slate-800 dark:text-slate-200">
+                      {ev.summary}
+                    </p>
+                    {ev.payloadSnippet && (
+                      <code className="block text-[11px] font-mono text-slate-600 dark:text-slate-400 break-all">
+                        {ev.payloadSnippet}
+                      </code>
+                    )}
+                    <p className="text-[10px] text-slate-400">
+                      Signature:{' '}
+                      {ev.signatureStatus === 'verified'
+                        ? 'HMAC-SHA256 Verified'
+                        : ev.signatureStatus === 'invalid'
+                        ? 'Invalid Signature'
+                        : ev.signatureStatus === 'unverified_no_app_secret'
+                        ? 'Accepted (No App Secret set)'
+                        : 'GET Challenge'}
+                      {ev.pageId ? ` · Page ${ev.pageId}` : ''}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: PLATFORM SETUP GUIDES (HOW TO CONFIGURE ALL PLATFORMS) */}
       {pageTab === 'guides' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left Platform Directory */}
@@ -763,7 +1226,11 @@ export function ChannelsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        copyText('guide-cb', activeGuide.callbackUrlTemplate, 'Callback URL')
+                        copyText(
+                          'guide-cb',
+                          resolveGuideCallbackUrl(activeGuide.key, activeGuide.callbackUrlTemplate),
+                          'Callback URL'
+                        )
                       }
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                     >
@@ -779,7 +1246,7 @@ export function ChannelsPage() {
                     </button>
                   </div>
                   <code className="block rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-700 dark:text-slate-300 break-all">
-                    {activeGuide.callbackUrlTemplate}
+                    {resolveGuideCallbackUrl(activeGuide.key, activeGuide.callbackUrlTemplate)}
                   </code>
                 </div>
 
@@ -1058,6 +1525,7 @@ export function ChannelsPage() {
                     disabled={!enableFacebook}
                     value={fbPageId}
                     onChange={(e) => setFbPageId(e.target.value)}
+                    placeholder="Enter your Page ID"
                   />
                 </div>
                 <div>
@@ -1069,6 +1537,7 @@ export function ChannelsPage() {
                     disabled={!enableFacebook}
                     value={fbPageName}
                     onChange={(e) => setFbPageName(e.target.value)}
+                    placeholder="Enter your Facebook Page name"
                   />
                 </div>
               </div>
@@ -1446,6 +1915,24 @@ export function ChannelsPage() {
               </Select>
             </div>
 
+            {selectedAddType === 'facebook' && (
+              <div className="rounded-lg border border-blue-200/80 bg-blue-50/70 dark:border-blue-900/60 dark:bg-blue-950/30 p-3 flex items-center justify-between gap-3 text-xs">
+                <span className="text-slate-700 dark:text-slate-200">
+                  Need the live Callback URL, Verify Token & Event Log?
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setAddOpen(false);
+                    setPageTab('messenger-live');
+                  }}
+                >
+                  Open Messenger Webhook
+                </Button>
+              </div>
+            )}
             {selectedAddType === 'tiktok' && (
               <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 p-2.5 rounded-lg">
                 TikTok messaging requires approved TikTok Business Messaging API access. You can stage the App ID now.

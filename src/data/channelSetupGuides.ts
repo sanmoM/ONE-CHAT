@@ -145,37 +145,37 @@ export const PLATFORM_SETUP_GUIDES: Record<SetupGuideKey, PlatformSetupGuide> = 
   facebook: {
     key: 'facebook',
     title: 'Facebook Messenger',
-    subtitle: 'Facebook Page inbox conversations, postbacks, and read receipts',
+    subtitle: 'Real Meta Webhooks & Graph Send API integration for your Facebook Page',
     channelType: 'facebook',
-    authMethod: 'Meta OAuth 2.0 (Page Admin)',
-    callbackUrlTemplate: 'https://api.relaydesk.app/webhooks/meta/ws_acme',
+    authMethod: 'Meta Webhooks (GET Verification + HMAC-SHA256 POST) & Page Access Token',
+    callbackUrlTemplate: '/api/webhooks/messenger',
     primaryIdLabel: 'Facebook Page ID',
-    primaryIdExample: '109284756120394',
-    secondaryIdLabel: 'Meta Business Portfolio ID',
-    secondaryIdExample: 'meta_biz_849201',
-    secretEnvHint: 'META_PAGE_ACCESS_TOKEN stored server-side only',
-    requiredScopes: ['pages_messaging', 'pages_show_list', 'pages_read_engagement'],
+    primaryIdExample: 'From Page > About > Page transparency',
+    secondaryIdLabel: 'Meta App ID',
+    secondaryIdExample: 'From developers.facebook.com',
+    secretEnvHint: 'MESSENGER_APP_SECRET & MESSENGER_PAGE_ACCESS_TOKEN stay on the backend server only',
+    requiredScopes: ['pages_messaging', 'pages_show_list', 'pages_manage_metadata'],
     webhookEvents: ['messages', 'messaging_postbacks', 'message_deliveries', 'message_reads'],
     steps: [
       {
-        title: 'Verify Facebook Page Admin role',
+        title: 'Copy your live Callback URL & Verify Token',
         detail:
-          'Confirm the connecting user holds Full Control or Tasks access for the Facebook Page inside Meta Business Portfolio.',
+          'Open Messenger Webhook Setup in Channels to copy this server’s live HTTPS /api/webhooks/messenger URL and your active Verify Token.',
       },
       {
-        title: 'Link Page to Meta Messenger Product',
+        title: 'Verify & Save in Meta for Developers',
         detail:
-          'Open Meta App > Messenger > API Settings, add the Facebook Page, and generate the Page subscription.',
+          'In developers.facebook.com > Your App > Messenger > Webhooks, click Add Callback URL, paste the URL + Verify Token, and click Verify and Save.',
       },
       {
-        title: 'Configure Callback URL & Verify Token',
+        title: 'Subscribe Page & Webhook Fields',
         detail:
-          'Enter the RelayDesk webhook callback URL and verify token under Messenger Webhooks and subscribe to messages + deliveries.',
+          'Subscribe your Facebook Page to messages, messaging_postbacks, message_deliveries, and message_reads.',
       },
       {
-        title: 'Assign routing team & test message',
+        title: 'Add App Secret & Page Access Token on Server',
         detail:
-          'Pick the default support team in RelayDesk and send a test Page message to confirm inbox delivery.',
+          'Save your Meta App Secret (for X-Hub-Signature-256 verification) and Page Access Token (for sending replies back to Messenger) via the server vault form or Secrets panel.',
       },
     ],
   },

@@ -378,3 +378,42 @@ export interface DashboardMetrics {
     timestamp: string;
   }>;
 }
+
+export interface MessengerWebhookLogEntry {
+  id: string;
+  kind: 'verification' | 'message' | 'echo' | 'postback' | 'delivery' | 'read' | 'rejected';
+  ok: boolean;
+  signatureStatus: 'verified' | 'invalid' | 'unverified_no_app_secret' | 'not_applicable';
+  pageId?: string;
+  senderId?: string;
+  summary: string;
+  payloadSnippet?: string;
+  timestamp: string;
+}
+
+export interface MessengerServerConfig {
+  callbackPath: string;
+  verifyToken: string;
+  verifyTokenFromEnv: boolean;
+  pageId: string;
+  pageName: string;
+  metaAppId: string;
+  autoAssignTeam: string;
+  hasAppSecret: boolean;
+  appSecretMasked: string;
+  appSecretFromEnv: boolean;
+  hasPageAccessToken: boolean;
+  pageAccessTokenMasked: string;
+  pageTokenFromEnv: boolean;
+  verifiedAt: string | null;
+  lastEventAt: string | null;
+  disconnected: boolean;
+}
+
+export interface MessengerServerState {
+  channel: ChannelAccount | null;
+  config: MessengerServerConfig;
+  events: MessengerWebhookLogEntry[];
+  conversations: Conversation[];
+  contacts: Contact[];
+}

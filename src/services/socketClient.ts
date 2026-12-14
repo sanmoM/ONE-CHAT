@@ -10,6 +10,7 @@ export interface ServerToClientEvents {
   'conversation:updated': (payload: { conversationId: string }) => void;
   'agent:availability': (payload: { agentId: string; availability: string }) => void;
   'workflow:executed': (payload: { workflowId: string }) => void;
+  'messenger:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'notification:new': (payload: {
     id: string;
     title: string;
@@ -25,20 +26,21 @@ export interface ClientToServerEvents {
 }
 
 const SOCKET_URL = import.meta.env.VITE_WS_URL || '';
-const USE_MOCK = import.meta.env.VITE_USE_MOCK_API !== 'false';
 
 let socketInstance: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
 const seenNotificationIds = new Set<string>();
 
 export function isSocketLiveMode(): boolean {
-  return !USE_MOCK && Boolean(SOCKET_URL);
+  return typeof window !== 'undefined';
 }
 
 export function getSocketClient(): Socket<ServerToClientEvents, ClientToServerEvents> | null {
   if (!isSocketLiveMode()) return null;
 
   if (!socketInstance) {
-    socketInstance = io(SOCKET_URL, {
+    const target = SOCKET_URL || window.location.origin;
+    socketInstance = io(target, {
+      path: '/socket.io',
       autoConnect: false,
       transports: ['websocket', 'polling'],
       reconnection: true,
@@ -66,17 +68,28 @@ export function connectWorkspaceSocket(
 
   const handleConnect = () => {
     socket.emit('workspace:join', workspaceId);
-    // Re-sync state cleanly upon reconnect
     queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
   };
 
   const handleMessageCreated = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
+    queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
     queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
   };
 
   const handleConversationUpdated = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
+    queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
+  };
+
+  const handleMessengerWebhook = () => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
+    queryClient.invalidateQueries({ queryKey: queryKeys.channels });
+    queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
   };
 
   const handleAgentAvailability = () => {
@@ -106,6 +119,7 @@ export function connectWorkspaceSocket(
   socket.on('connect', handleConnect);
   socket.on('message:created', handleMessageCreated);
   socket.on('conversation:updated', handleConversationUpdated);
+  socket.on('messenger:webhook', handleMessengerWebhook);
   socket.on('agent:availability', handleAgentAvailability);
   socket.on('workflow:executed', handleWorkflowExecuted);
   socket.on('notification:new', handleNotification);
@@ -118,6 +132,7 @@ export function connectWorkspaceSocket(
     socket.off('connect', handleConnect);
     socket.off('message:created', handleMessageCreated);
     socket.off('conversation:updated', handleConversationUpdated);
+    socket.off('messenger:webhook', handleMessengerWebhook);
     socket.off('agent:availability', handleAgentAvailability);
     socket.off('workflow:executed', handleWorkflowExecuted);
     socket.off('notification:new', handleNotification);

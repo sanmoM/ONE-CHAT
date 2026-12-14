@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -22,6 +22,12 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { authApi } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 
+const setupSchema = z.object({
+  fullName: z.string().min(2, 'Enter your full name'),
+  email: z.string().email('Enter a valid work email address'),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
+});
+
 const loginSchema = z.object({
   email: z.string().email('Enter a valid work email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
@@ -39,7 +45,7 @@ const forgotSchema = z.object({
 });
 
 const otpSchema = z.object({
-  code: z.string().length(6, 'Enter the 6-digit verification code'),
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
 });
 
 const resetSchema = z
@@ -57,6 +63,7 @@ export function AuthScreen() {
     authMode,
     setAuthMode,
     signInDemo,
+    setActiveWorkspaceId,
     theme,
     toggleTheme,
     pushToast,
@@ -66,14 +73,46 @@ export function AuthScreen() {
   const [showPass, setShowPass] = useState(false);
   const [showConfirmPass, setShowConfirmPass] = useState(false);
   const [require2faChallenge, setRequire2faChallenge] = useState(false);
+  const [challengeToken, setChallengeToken] = useState<string | undefined>(undefined);
+  const [requiresSetup, setRequiresSetup] = useState<boolean>(false);
+  const [checkingStatus, setCheckingStatus] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState(false);
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
-  const [pendingEmail, setPendingEmail] = useState('sarah.lin@northstar.co');
+  const [pendingEmail, setPendingEmail] = useState('');
+
+  useEffect(() => {
+    let mounted = true;
+    authApi
+      .getStatus()
+      .then((res) => {
+        if (!mounted) return;
+        setRequiresSetup(Boolean(res.requiresSetup));
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setRequiresSetup(false);
+      })
+      .finally(() => {
+        if (mounted) setCheckingStatus(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const setupForm = useForm<z.infer<typeof setupSchema>>({
+    resolver: zodResolver(setupSchema),
+    defaultValues: {
+      fullName: 'Sarah Lin',
+      email: 'sarah.lin@northstar.co',
+      password: '',
+    },
+  });
 
   const loginForm = useForm<z.infer<typeof loginSchema>>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { email: 'sarah.lin@northstar.co', password: 'password123' },
+    defaultValues: { email: '', password: '' },
   });
 
   const registerForm = useForm<z.infer<typeof registerSchema>>({
@@ -88,12 +127,12 @@ export function AuthScreen() {
 
   const otpForm = useForm<z.infer<typeof otpSchema>>({
     resolver: zodResolver(otpSchema),
-    defaultValues: { code: '482910' },
+    defaultValues: { code: '' },
   });
 
   const twoFactorForm = useForm<z.infer<typeof otpSchema>>({
     resolver: zodResolver(otpSchema),
-    defaultValues: { code: '731049' },
+    defaultValues: { code: '' },
   });
 
   const resetForm = useForm<z.infer<typeof resetSchema>>({
@@ -101,29 +140,52 @@ export function AuthScreen() {
     defaultValues: { password: '', confirmPassword: '' },
   });
 
-  const simulateNetwork = async () => {
+  const handleSetupOwner = setupForm.handleSubmit(async (values) => {
     setBannerError('');
     setBannerSuccess('');
     setSubmitting(true);
-    await new Promise((r) => setTimeout(r, 320));
-    setSubmitting(false);
-  };
+    try {
+      const res = await authApi.setupOwner(values);
+      if (res.user.workspaceId) {
+        setActiveWorkspaceId(res.user.workspaceId);
+      }
+      setRequiresSetup(false);
+      signInDemo(res.user.email, res.user.name, res.token);
+      pushToast({
+        title: 'Workspace owner account created',
+        description: `Signed in as ${res.user.name}`,
+        variant: 'success',
+      });
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Unable to claim workspace owner account.');
+    } finally {
+      setSubmitting(false);
+    }
+  });
 
   const handleLogin = loginForm.handleSubmit(async (values) => {
     setBannerError('');
     setBannerSuccess('');
     setSubmitting(true);
     try {
-      const res = await authApi.login({ email: values.email, password: values.password });
+      const res = await authApi.login({
+        email: values.email,
+        password: values.password,
+        requestTwoFactor: require2faChallenge,
+      });
       setPendingEmail(values.email);
-      if (require2faChallenge || res.requiresTwoFactor) {
+      if (res.requiresTwoFactor) {
+        setChallengeToken(res.token);
         setAuthMode('two-factor');
         return;
       }
-      signInDemo(values.email, res.user.name, res.token);
+      if (res.user.workspaceId) {
+        setActiveWorkspaceId(res.user.workspaceId);
+      }
+      signInDemo(res.user.email || values.email, res.user.name, res.token);
       pushToast({
         title: 'Signed in to RelayDesk',
-        description: `Welcome back, ${values.email}`,
+        description: `Welcome back, ${res.user.name || values.email}`,
         variant: 'success',
       });
     } catch (err) {
@@ -137,15 +199,15 @@ export function AuthScreen() {
     setBannerError('');
     setSubmitting(true);
     try {
-      const res = await authApi.verifyTwoFactor(values.code);
+      const res = await authApi.verifyTwoFactor(values.code, challengeToken);
       signInDemo(pendingEmail, undefined, res.token);
-      pushToast({ title: '2FA verified', description: 'Protected workspace unlocked.', variant: 'success' });
+      pushToast({
+        title: '2FA verified',
+        description: 'Protected workspace unlocked.',
+        variant: 'success',
+      });
     } catch (err) {
-      setBannerError(
-        err instanceof Error
-          ? err.message
-          : 'Invalid authenticator code. Try 731049 or another 6-digit code.'
-      );
+      setBannerError(err instanceof Error ? err.message : 'Invalid authenticator code.');
     } finally {
       setSubmitting(false);
     }
@@ -153,12 +215,27 @@ export function AuthScreen() {
 
   const handleRegister = registerForm.handleSubmit(async (values) => {
     setBannerError('');
+    setBannerSuccess('');
     setSubmitting(true);
     try {
       const res = await authApi.register(values);
-      setPendingEmail(values.email);
-      setAuthMode('verify-otp');
-      setBannerSuccess(res.message);
+      if (res.user?.workspaceId) {
+        setActiveWorkspaceId(res.user.workspaceId);
+      }
+      setRequiresSetup(false);
+      if (res.token) {
+        signInDemo(res.user?.email || values.email, res.user?.name || values.fullName, res.token);
+        setOnboardingOpen(true);
+        pushToast({
+          title: 'Workspace created',
+          description: res.message,
+          variant: 'success',
+        });
+      } else {
+        setPendingEmail(values.email);
+        setAuthMode('verify-otp');
+        setBannerSuccess(res.message);
+      }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Unable to register workspace account.');
     } finally {
@@ -167,22 +244,56 @@ export function AuthScreen() {
   });
 
   const handleForgot = forgotForm.handleSubmit(async (values) => {
-    await simulateNetwork();
-    setPendingEmail(values.email);
-    setAuthMode('verify-otp');
-    setBannerSuccess(`Recovery instructions sent to ${values.email}`);
+    setBannerError('');
+    setBannerSuccess('');
+    setSubmitting(true);
+    try {
+      const res = await authApi.forgotPassword(values.email);
+      setPendingEmail(values.email);
+      setAuthMode('verify-otp');
+      setBannerSuccess(res.message);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Failed to send verification code.');
+    } finally {
+      setSubmitting(false);
+    }
   });
 
-  const handleOtp = otpForm.handleSubmit(async () => {
-    await simulateNetwork();
-    setAuthMode('reset-password');
+  const handleOtp = otpForm.handleSubmit(async (values) => {
+    setBannerError('');
+    setSubmitting(true);
+    try {
+      await authApi.verifyOtp(pendingEmail, values.code);
+      setAuthMode('reset-password');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Invalid or expired code.');
+    } finally {
+      setSubmitting(false);
+    }
   });
 
-  const handleReset = resetForm.handleSubmit(async () => {
-    await simulateNetwork();
-    signInDemo(pendingEmail);
-    setOnboardingOpen(true);
-    pushToast({ title: 'Password updated', description: 'Your account is verified and ready.', variant: 'success' });
+  const handleReset = resetForm.handleSubmit(async (values) => {
+    setBannerError('');
+    setSubmitting(true);
+    try {
+      const res = await authApi.resetPassword({
+        email: pendingEmail,
+        password: values.password,
+      });
+      if (res.user.workspaceId) {
+        setActiveWorkspaceId(res.user.workspaceId);
+      }
+      signInDemo(res.user.email, res.user.name, res.token);
+      pushToast({
+        title: 'Password updated',
+        description: 'Your account is verified and signed in.',
+        variant: 'success',
+      });
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Failed to reset password.');
+    } finally {
+      setSubmitting(false);
+    }
   });
 
   return (
@@ -216,7 +327,76 @@ export function AuthScreen() {
           </div>
         )}
 
-        {authMode === 'login' && (
+        {authMode === 'login' && requiresSetup && !checkingStatus && (
+          <>
+            <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 mb-2">
+              <ShieldCheck className="h-5 w-5" />
+              <span className="text-xs font-semibold">Initial Workspace Setup</span>
+            </div>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+              Claim your Workspace Owner account
+            </h1>
+            <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+              Set the primary administrator credentials to secure your RelayDesk database and unlock the inbox.
+            </p>
+            <form onSubmit={handleSetupOwner} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Full Name
+                </label>
+                <div className="relative">
+                  <User className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                  <Input className="pl-9" {...setupForm.register('fullName')} />
+                </div>
+                {setupForm.formState.errors.fullName && (
+                  <p className="mt-1 text-xs text-red-600">{setupForm.formState.errors.fullName.message}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Owner Work Email
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                  <Input className="pl-9" type="email" {...setupForm.register('email')} />
+                </div>
+                {setupForm.formState.errors.email && (
+                  <p className="mt-1 text-xs text-red-600">{setupForm.formState.errors.email.message}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Choose Password
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                  <Input
+                    className="pl-9 pr-10"
+                    type={showPass ? 'text' : 'password'}
+                    placeholder="Min. 8 characters"
+                    {...setupForm.register('password')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass(!showPass)}
+                    aria-label={showPass ? 'Hide password' : 'Show password'}
+                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                {setupForm.formState.errors.password && (
+                  <p className="mt-1 text-xs text-red-600">{setupForm.formState.errors.password.message}</p>
+                )}
+              </div>
+              <Button type="submit" className="w-full" disabled={submitting}>
+                {submitting ? 'Creating Owner Account...' : 'Create Owner & Enter Workspace'}
+              </Button>
+            </form>
+          </>
+        )}
+
+        {authMode === 'login' && (!requiresSetup || checkingStatus) && (
           <>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
               Sign in to your workspace
@@ -231,7 +411,12 @@ export function AuthScreen() {
                 </label>
                 <div className="relative">
                   <Mail className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
-                  <Input className="pl-9" type="email" {...loginForm.register('email')} />
+                  <Input
+                    className="pl-9"
+                    type="email"
+                    placeholder="you@company.com"
+                    {...loginForm.register('email')}
+                  />
                 </div>
                 {loginForm.formState.errors.email && (
                   <p className="mt-1 text-xs text-red-600">{loginForm.formState.errors.email.message}</p>
@@ -255,6 +440,7 @@ export function AuthScreen() {
                   <Input
                     className="pl-9 pr-10"
                     type={showPass ? 'text' : 'password'}
+                    placeholder="Enter your password"
                     {...loginForm.register('password')}
                   />
                   <button
@@ -277,23 +463,12 @@ export function AuthScreen() {
                 label="Prompt Two-Factor Authentication (2FA) step"
               />
 
-              <Button type="submit" className="w-full" disabled={submitting}>
+              <Button type="submit" className="w-full" disabled={submitting || checkingStatus}>
                 {submitting ? 'Signing in...' : 'Sign In'}
               </Button>
             </form>
 
-            <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                onClick={() => {
-                  signInDemo('sarah.lin@northstar.co', 'Sarah Lin');
-                  pushToast({ title: 'Demo session restored', variant: 'success' });
-                }}
-              >
-                Continue as Sarah Lin (Demo Workspace)
-              </Button>
+            <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800">
               <p className="text-center text-xs text-slate-500 dark:text-slate-400">
                 New to RelayDesk?{' '}
                 <button
@@ -325,13 +500,14 @@ export function AuthScreen() {
               Enter authenticator code
             </h1>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Enter the 6-digit TOTP code from your authenticator app for {pendingEmail}.
+              Enter a 6-digit verification code for {pendingEmail}.
             </p>
             <form onSubmit={handleTwoFactor} className="mt-5 space-y-4">
               <div>
                 <Input
                   className="font-mono tracking-[0.35em] text-center text-base tabular-nums"
                   maxLength={6}
+                  placeholder="123456"
                   {...twoFactorForm.register('code')}
                 />
                 {twoFactorForm.formState.errors.code && (
@@ -416,7 +592,7 @@ export function AuthScreen() {
                 )}
               </div>
               <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? 'Creating account...' : 'Create Account & Verify Email'}
+                {submitting ? 'Creating account...' : 'Create Workspace Account'}
               </Button>
             </form>
           </>
@@ -435,7 +611,7 @@ export function AuthScreen() {
               Reset your password
             </h1>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              We will send a 6-digit verification code to your email address.
+              We will issue a 6-digit verification code for your account.
             </p>
             <form onSubmit={handleForgot} className="mt-5 space-y-4">
               <div>
@@ -460,7 +636,8 @@ export function AuthScreen() {
               Verify your email
             </h1>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Enter the 6-digit code sent to <span className="font-medium text-slate-900 dark:text-slate-200">{pendingEmail}</span>.
+              Enter the 6-digit code sent to{' '}
+              <span className="font-medium text-slate-900 dark:text-slate-200">{pendingEmail}</span>.
             </p>
             <form onSubmit={handleOtp} className="mt-5 space-y-4">
               <div>
@@ -470,6 +647,7 @@ export function AuthScreen() {
                 <Input
                   className="font-mono tracking-[0.35em] text-center text-base tabular-nums"
                   maxLength={6}
+                  placeholder="000000"
                   {...otpForm.register('code')}
                 />
                 {otpForm.formState.errors.code && (
@@ -481,7 +659,10 @@ export function AuthScreen() {
               </Button>
               <button
                 type="button"
-                onClick={() => pushToast({ title: 'New code sent', description: `Refreshed OTP for ${pendingEmail}` })}
+                onClick={async () => {
+                  await authApi.forgotPassword(pendingEmail);
+                  pushToast({ title: 'New code issued', description: `Refreshed OTP for ${pendingEmail}` });
+                }}
                 className="w-full text-center text-xs text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
               >
                 Resend verification code
