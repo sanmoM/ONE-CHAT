@@ -4,10 +4,14 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "npm --prefix frontend run dev",
-    "build": "npm --prefix frontend run build",
-    "preview": "npm --prefix frontend run preview",
-    "clean": "npm --prefix frontend run clean",
-    "lint": "npm --prefix frontend run lint"
+    "postinstall": "node -e \"const fs=require('fs'),cp=require('child_process'); if(fs.existsSync('frontend/package.json')&&!fs.existsSync('frontend/node_modules/.bin/vite')) cp.execSync('npm --prefix frontend install --no-audit --no-fund',{stdio:'inherit'}); if(fs.existsSync('backend/package.json')&&!fs.existsSync('backend/node_modules/.bin/tsc')) cp.execSync('npm --prefix backend install --no-audit --no-fund',{stdio:'inherit'});\"",
+    "dev": "node scripts/fullstack.mjs dev",
+    "prebuild": "node -e \"const fs=require('fs'),cp=require('child_process'); if(!fs.existsSync('frontend/node_modules/.bin/vite')) cp.execSync('npm --prefix frontend install --no-audit --no-fund',{stdio:'inherit'}); if(!fs.existsSync('backend/node_modules/.bin/tsc')) cp.execSync('npm --prefix backend install --no-audit --no-fund',{stdio:'inherit'});\"",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "start": "node scripts/fullstack.mjs start",
+    "preview": "node scripts/fullstack.mjs start",
+    "clean": "npm --prefix frontend run clean && rm -rf backend/dist",
+    "prelint": "node -e \"const fs=require('fs'),cp=require('child_process'); if(!fs.existsSync('frontend/node_modules/.bin/tsc')) cp.execSync('npm --prefix frontend install --no-audit --no-fund',{stdio:'inherit'}); if(!fs.existsSync('backend/node_modules/.bin/tsc')) cp.execSync('npm --prefix backend install --no-audit --no-fund',{stdio:'inherit'});\"",
+    "lint": "npm --prefix backend run lint && npm --prefix frontend run lint"
   }
 }

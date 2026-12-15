@@ -12,6 +12,7 @@ import {
   PanelRightOpen,
   Paperclip,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
@@ -27,6 +28,7 @@ import {
   useContactsQuery,
   useConversationsQuery,
   useSendMessageMutation,
+  useSyncMessengerMessagesMutation,
   useTeamsQuery,
   useUpdateContactTagsMutation,
   useUpdateConversationMutation,
@@ -82,6 +84,7 @@ export function InboxPage() {
   const updateConversation = useUpdateConversationMutation();
   const addNote = useAddContactNoteMutation();
   const updateTags = useUpdateContactTagsMutation();
+  const syncMessenger = useSyncMessengerMessagesMutation();
 
   const [category, setCategory] = useState<InboxCategory>('all');
   const [channelFilter, setChannelFilter] = useState<ChannelType | 'all'>('all');
@@ -329,14 +332,43 @@ export function InboxPage() {
       {/* COLUMN 2: Middle Panel — Conversation List */}
       <section className="w-full lg:w-[310px] xl:w-[330px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col max-h-[36vh] lg:max-h-none">
         <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
-          <div className="relative">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <Input
-              className="pl-9 h-9 text-xs"
-              placeholder="Search conversations..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <Input
+                className="pl-9 h-9 text-xs"
+                placeholder="Search conversations..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              title="Sync Facebook Page Messenger conversations"
+              disabled={syncMessenger.isPending}
+              onClick={async () => {
+                try {
+                  const res = await syncMessenger.mutateAsync();
+                  pushToast({
+                    title: 'Facebook Page synced',
+                    description: `${res.syncedConversations} thread(s), ${res.importedMessages} new message(s).`,
+                    variant: 'success',
+                  });
+                } catch (err) {
+                  pushToast({
+                    title: 'Messenger sync failed',
+                    description:
+                      err instanceof Error ? err.message : 'Check Page ID & Page Access Token in Channels.',
+                    variant: 'error',
+                  });
+                }
+              }}
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', syncMessenger.isPending && 'animate-spin')} />
+              <span className="hidden sm:inline">Sync</span>
+            </Button>
           </div>
           {/* Mobile Category & Channel Quick Controls */}
           <div className="flex md:hidden items-center gap-2">

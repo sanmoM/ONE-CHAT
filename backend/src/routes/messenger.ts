@@ -20,11 +20,21 @@ function getActivePageToken(cfg: StoredMessengerConfig): string {
   return process.env.MESSENGER_PAGE_ACCESS_TOKEN?.trim() || cfg.pageAccessToken;
 }
 
+function getActivePageId(cfg: StoredMessengerConfig): string {
+  return cfg.pageId || process.env.MESSENGER_PAGE_ID?.trim() || '';
+}
+
+function getActiveMetaAppId(cfg: StoredMessengerConfig): string {
+  return cfg.metaAppId || process.env.MESSENGER_META_APP_ID?.trim() || '';
+}
+
 function buildMessengerChannelAccount(cfg: StoredMessengerConfig, reqOrigin?: string) {
   const activePageToken = getActivePageToken(cfg);
   const activeSecret = getActiveAppSecret(cfg);
+  const activePageId = getActivePageId(cfg);
+  const activeMetaAppId = getActiveMetaAppId(cfg);
   const configured =
-    Boolean(cfg.pageId) ||
+    Boolean(activePageId) ||
     Boolean(cfg.pageName) ||
     Boolean(cfg.verifiedAt) ||
     Boolean(activePageToken) ||
@@ -34,13 +44,13 @@ function buildMessengerChannelAccount(cfg: StoredMessengerConfig, reqOrigin?: st
     return null;
   }
 
-  const isConnected = Boolean(cfg.verifiedAt) && !cfg.disconnected;
+  const isConnected = (Boolean(cfg.verifiedAt) || Boolean(activePageToken)) && !cfg.disconnected;
 
   return {
     id: 'ch_fb_live',
     type: 'facebook' as const,
     name: 'Facebook Messenger',
-    handle: cfg.pageName || (cfg.pageId ? `Page ${cfg.pageId}` : 'Messenger Webhook'),
+    handle: cfg.pageName || (activePageId ? `Page ${activePageId}` : 'Messenger Webhook'),
     status: cfg.disconnected
       ? ('disconnected' as const)
       : isConnected
@@ -58,16 +68,16 @@ function buildMessengerChannelAccount(cfg: StoredMessengerConfig, reqOrigin?: st
       ? 'Webhook Verified (Add Page Token for replies)'
       : 'Awaiting Meta Webhook Verification',
     platformIdLabel: 'Facebook Page ID',
-    platformIdValue: cfg.pageId || undefined,
-    businessAccountId: cfg.metaAppId || undefined,
-    metaAppId: cfg.metaAppId || undefined,
+    platformIdValue: activePageId || undefined,
+    businessAccountId: activeMetaAppId || undefined,
+    metaAppId: activeMetaAppId || undefined,
     verifyTokenHint: maskSecret(getActiveVerifyToken(cfg)),
     oauthScopes: ['pages_messaging', 'pages_show_list', 'pages_manage_metadata'],
     webhookEvents: ['messages', 'messaging_postbacks', 'message_deliveries', 'message_reads'],
     lastWebhookTestAt: cfg.lastEventAt
       ? cfg.lastEventAt.slice(0, 16).replace('T', ' ') + ' UTC'
       : undefined,
-    apiRequirementNote: !cfg.verifiedAt
+    apiRequirementNote: !cfg.verifiedAt && !activePageToken
       ? 'Webhook not verified by Meta yet. Copy Callback URL & Verify Token into Meta for Developers.'
       : !activePageToken
       ? 'Webhook verified. Add a Page Access Token to send replies back to Facebook Messenger.'
@@ -86,6 +96,8 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
   const activeVerify = getActiveVerifyToken(cfg);
   const activeSecret = getActiveAppSecret(cfg);
   const activePageToken = getActivePageToken(cfg);
+  const activePageId = getActivePageId(cfg);
+  const activeMetaAppId = getActiveMetaAppId(cfg);
 
   return {
     channel: buildMessengerChannelAccount(cfg, reqOrigin),
@@ -94,9 +106,9 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
       publicBaseUrl: reqOrigin || null,
       verifyToken: activeVerify,
       verifyTokenFromEnv: Boolean(process.env.MESSENGER_VERIFY_TOKEN?.trim()),
-      pageId: cfg.pageId,
+      pageId: activePageId,
       pageName: cfg.pageName,
-      metaAppId: cfg.metaAppId,
+      metaAppId: activeMetaAppId,
       autoAssignTeam: cfg.autoAssignTeam,
       hasAppSecret: Boolean(activeSecret),
       appSecretMasked: maskSecret(activeSecret),
@@ -146,6 +158,288 @@ async function enrichFacebookProfile(
   } catch {
     // Non-fatal Graph API lookup failure
   }
+}
+
+interface MessengerSyncResult {
+  ok: boolean;
+  pageId: string;
+  pageName: string;
+  subscribed: boolean;
+  subscribeError?: string;
+  syncedConversations: number;
+  importedMessages: number;
+  error?: string;
+}
+
+async function syncFacebookPageMessenger(
+  workspaceId: string,
+  io: SocketIOServer
+): Promise<MessengerSyncResult> {
+  const cfg = await dataStore.getMessengerConfig(workspaceId);
+  const pageToken = getActivePageToken(cfg);
+  let targetPageId = getActivePageId(cfg);
+  let targetPageName = cfg.pageName;
+
+  if (!pageToken) {
+    return {
+      ok: false,
+      pageId: targetPageId,
+      pageName: targetPageName,
+      subscribed: false,
+      syncedConversations: 0,
+      importedMessages: 0,
+      error: 'Page Access Token is missing. Save your Facebook Page Access Token first.',
+    };
+  }
+
+  // 1. Best-effort Page ID + Display Name lookup (some tokens have pages_messaging without pages_read_engagement)
+  const pageNode =
+    targetPageId && /^[0-9]{5,32}$/.test(targetPageId) ? encodeURIComponent(targetPageId) : 'me';
+  try {
+    const pageInfoUrl = new URL(`https://graph.facebook.com/v21.0/${pageNode}`);
+    pageInfoUrl.searchParams.set('fields', 'id,name');
+    pageInfoUrl.searchParams.set('access_token', pageToken);
+    const pageResp = await fetch(pageInfoUrl.toString(), { method: 'GET' });
+    if (pageResp.ok) {
+      const pageJson = (await pageResp.json()) as { id?: string; name?: string };
+      if (pageJson.id) targetPageId = String(pageJson.id);
+      if (pageJson.name) targetPageName = String(pageJson.name);
+      await dataStore.updateMessengerConfig(workspaceId, {
+        pageId: targetPageId,
+        pageName: targetPageName,
+        disconnected: false,
+      });
+    }
+  } catch {
+    // Non-fatal: continue to /subscribed_apps and /conversations
+  }
+
+  // 2. Ensure the Facebook Page is subscribed to this App's Messenger webhook fields
+  let subscribed = false;
+  let subscribeError: string | undefined;
+  const graphPageTarget =
+    targetPageId && /^[0-9]{5,32}$/.test(targetPageId) ? encodeURIComponent(targetPageId) : 'me';
+  try {
+    const subUrl = new URL(
+      `https://graph.facebook.com/v21.0/${graphPageTarget}/subscribed_apps`
+    );
+    subUrl.searchParams.set(
+      'subscribed_fields',
+      'messages,messaging_postbacks,message_deliveries,message_reads'
+    );
+    subUrl.searchParams.set('access_token', pageToken);
+    const subResp = await fetch(subUrl.toString(), { method: 'POST' });
+    const subJson = (await subResp.json()) as {
+      success?: boolean;
+      error?: { message?: string };
+    };
+    if (subResp.ok && subJson.success) {
+      subscribed = true;
+    } else {
+      subscribeError = subJson.error?.message || `HTTP ${subResp.status}`;
+    }
+  } catch (err) {
+    subscribeError = err instanceof Error ? err.message : 'Subscription request failed';
+  }
+
+  // 3. Pull existing Messenger threads & messages from Meta Graph API
+  let convThreads: Array<{
+    id: string;
+    updated_time?: string;
+    participants?: { data?: Array<{ id?: string; name?: string; email?: string }> };
+    messages?: {
+      data?: Array<{
+        id?: string;
+        message?: string;
+        created_time?: string;
+        from?: { id?: string; name?: string };
+        attachments?: { data?: Array<{ mime_type?: string; name?: string }> };
+      }>;
+    };
+  }> = [];
+
+  try {
+    const fetchThreads = async (withPlatformParam: boolean) => {
+      const convUrl = new URL(
+        `https://graph.facebook.com/v21.0/${graphPageTarget}/conversations`
+      );
+      if (withPlatformParam) {
+        convUrl.searchParams.set('platform', 'messenger');
+      }
+      convUrl.searchParams.set(
+        'fields',
+        'id,updated_time,participants,messages.limit(25){id,message,created_time,from,attachments}'
+      );
+      convUrl.searchParams.set('limit', '25');
+      convUrl.searchParams.set('access_token', pageToken);
+      const resp = await fetch(convUrl.toString(), { method: 'GET' });
+      const json = (await resp.json()) as {
+        data?: typeof convThreads;
+        error?: { message?: string; code?: number };
+      };
+      return { resp, json };
+    };
+
+    let { resp, json } = await fetchThreads(true);
+    if (!resp.ok && json.error?.code === 100) {
+      ({ resp, json } = await fetchThreads(false));
+    }
+
+    if (!resp.ok) {
+      return {
+        ok: false,
+        pageId: targetPageId,
+        pageName: targetPageName,
+        subscribed,
+        subscribeError,
+        syncedConversations: 0,
+        importedMessages: 0,
+        error:
+          json.error?.message ||
+          `Failed to load Page conversations (HTTP ${resp.status}). Ensure pages_messaging permission is granted.`,
+      };
+    }
+
+    convThreads = Array.isArray(json.data) ? json.data : [];
+  } catch (err) {
+    return {
+      ok: false,
+      pageId: targetPageId,
+      pageName: targetPageName,
+      subscribed,
+      subscribeError,
+      syncedConversations: 0,
+      importedMessages: 0,
+      error: err instanceof Error ? err.message : 'Failed to fetch Facebook Page conversations.',
+    };
+  }
+
+  let syncedConversations = 0;
+  let importedMessages = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const thread of convThreads) {
+    const messagesDesc = Array.isArray(thread.messages?.data) ? thread.messages.data : [];
+    const participants = Array.isArray(thread.participants?.data) ? thread.participants.data : [];
+    if (targetPageId) {
+      const pageParticipant = participants.find(
+        (p) => p.id && String(p.id) === targetPageId
+      );
+      if (pageParticipant?.name && !targetPageName) {
+        targetPageName = String(pageParticipant.name);
+      }
+    }
+
+    const customerParticipant =
+      participants.find((p) => p.id && String(p.id) !== targetPageId) ||
+      messagesDesc.find((m) => m.from?.id && String(m.from.id) !== targetPageId)?.from;
+
+    const psid = customerParticipant?.id ? String(customerParticipant.id) : '';
+    if (!psid) continue;
+
+    const customerName = customerParticipant?.name ? String(customerParticipant.name) : undefined;
+    const threadUpdatedIso = thread.updated_time
+      ? new Date(thread.updated_time).toISOString()
+      : nowIso;
+
+    const contact = await dataStore.upsertMessengerContact(
+      workspaceId,
+      psid,
+      threadUpdatedIso,
+      customerName
+    );
+    const conv = await dataStore.upsertMessengerConversation(
+      workspaceId,
+      psid,
+      contact,
+      targetPageName,
+      cfg.autoAssignTeam,
+      threadUpdatedIso
+    );
+    syncedConversations += 1;
+
+    const messagesAsc = [...messagesDesc].reverse();
+    for (const m of messagesAsc) {
+      const mid = m.id ? String(m.id) : '';
+      if (!mid) continue;
+      if (await dataStore.hasSeenMessengerMessage(workspaceId, mid)) {
+        continue;
+      }
+      await dataStore.markMessengerMessageSeen(workspaceId, mid);
+
+      const isEcho = String(m.from?.id || '') === targetPageId;
+      const createdAt = m.created_time ? new Date(m.created_time).toISOString() : threadUpdatedIso;
+      const firstAtt = m.attachments?.data?.[0];
+      const textContent =
+        (typeof m.message === 'string' && m.message.trim()) ||
+        (firstAtt ? `[Sent ${firstAtt.mime_type || 'file'} attachment]` : '[Messenger message]');
+
+      await dataStore.appendMessengerMessage(
+        workspaceId,
+        conv.id,
+        {
+          id: mid,
+          conversationId: conv.id,
+          senderType: isEcho ? 'agent' : 'customer',
+          senderName: isEcho ? targetPageName || 'Page Agent' : contact.name,
+          senderAvatar: isEcho ? undefined : contact.avatarUrl,
+          content: textContent,
+          deliveryStatus: isEcho ? 'delivered' : undefined,
+          channel: 'facebook',
+          createdAt,
+          attachment: firstAtt
+            ? {
+                name: firstAtt.name || 'facebook_attachment',
+                size: 'Meta CDN',
+                type: firstAtt.mime_type?.startsWith('image/') ? 'image' : 'pdf',
+              }
+            : undefined,
+        },
+        {
+          isEcho,
+          incrementUnread: !isEcho,
+        }
+      );
+      importedMessages += 1;
+    }
+
+    if (!customerName && contact.name.startsWith('Messenger User ')) {
+      void enrichFacebookProfile(workspaceId, psid, pageToken, io);
+    }
+  }
+
+  await dataStore.updateMessengerConfig(workspaceId, {
+    pageId: targetPageId,
+    pageName: targetPageName,
+    disconnected: false,
+    lastEventAt: nowIso,
+    inboundToday: cfg.inboundToday + importedMessages,
+  });
+
+  if (importedMessages > 0 || syncedConversations > 0) {
+    await dataStore.pushMessengerWebhookLog(workspaceId, {
+      id: `wh_sync_${Date.now()}`,
+      kind: 'message',
+      ok: true,
+      signatureStatus: 'not_applicable',
+      pageId: targetPageId,
+      summary: `Graph API synced ${syncedConversations} thread(s), ${importedMessages} new message(s)${subscribed ? ' · Page subscribed' : ''}`,
+      timestamp: nowIso,
+    });
+  }
+
+  io.emit('messenger:webhook', { kind: 'sync', ok: true, timestamp: nowIso });
+  io.emit('conversation:updated', { conversationId: 'all_fb' });
+
+  return {
+    ok: true,
+    pageId: targetPageId,
+    pageName: targetPageName,
+    subscribed,
+    subscribeError,
+    syncedConversations,
+    importedMessages,
+  };
 }
 
 const configUpdateSchema = z.object({
@@ -495,9 +789,18 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
   app.get('/webhooks/messenger', handleWebhookVerify);
   app.post('/webhooks/messenger', handleWebhookEvent);
 
+  const initialAutoSyncedWorkspaces = new Set<string>();
+
   // Authenticated Messenger management endpoints
   app.get('/api/messenger/state', requireAuth, async (req, res) => {
     const workspaceId = getWorkspaceId(req);
+    if (!initialAutoSyncedWorkspaces.has(workspaceId)) {
+      initialAutoSyncedWorkspaces.add(workspaceId);
+      const cfg = await dataStore.getMessengerConfig(workspaceId);
+      if (!cfg.disconnected && !cfg.lastEventAt && getActivePageToken(cfg)) {
+        await syncFacebookPageMessenger(workspaceId, io).catch(() => {});
+      }
+    }
     const host = req.header('x-forwarded-host') || req.header('host');
     const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
     const origin = host ? `${proto}://${host}` : undefined;
@@ -533,6 +836,17 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
       if (data.disconnected !== undefined) patch.disconnected = data.disconnected;
 
       await dataStore.updateMessengerConfig(workspaceId, patch);
+
+      if (
+        data.disconnected !== true &&
+        (data.pageAccessToken || data.pageId)
+      ) {
+        const refreshed = await dataStore.getMessengerConfig(workspaceId);
+        if (getActivePageToken(refreshed)) {
+          await syncFacebookPageMessenger(workspaceId, io).catch(() => {});
+        }
+      }
+
       io.emit('messenger:webhook', {
         kind: 'config',
         ok: true,
@@ -544,6 +858,22 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
       const origin = host ? `${proto}://${host}` : undefined;
       const effectiveOrigin = getPublicNgrokUrl() || origin;
       return res.json(await getMessengerSnapshot(workspaceId, effectiveOrigin));
+    }
+  );
+
+  app.post(
+    '/api/messenger/sync',
+    requireAuth,
+    requireSameOriginOrHeader,
+    async (req, res) => {
+      const workspaceId = getWorkspaceId(req);
+      const result = await syncFacebookPageMessenger(workspaceId, io);
+      const host = req.header('x-forwarded-host') || req.header('host');
+      const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
+      const origin = host ? `${proto}://${host}` : undefined;
+      const effectiveOrigin = getPublicNgrokUrl() || origin;
+      const state = await getMessengerSnapshot(workspaceId, effectiveOrigin);
+      return res.status(result.ok ? 200 : 400).json({ ...result, state });
     }
   );
 

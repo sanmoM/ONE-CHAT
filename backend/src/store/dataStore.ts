@@ -736,6 +736,10 @@ export const dataStore = {
       platformIdValue: string,
       oauthScopes: string[]
     ) => {
+      const connectedLabel = payload.metaAppId
+        ? `Meta Suite App #${payload.metaAppId}`
+        : 'Meta Suite Linked';
+
       if (isMongoConnected()) {
         const existing = await ChannelModel.findOne({ workspaceId, type }).lean<Record<string, any>>();
         if (existing) {
@@ -746,12 +750,14 @@ export const dataStore = {
                 handle: handle || existing.handle,
                 platformIdLabel,
                 platformIdValue: platformIdValue || existing.platformIdValue,
-                businessAccountId: payload.businessPortfolioId,
-                metaAppId: payload.metaAppId,
-                verifyTokenHint: payload.verifyTokenHint,
+                businessAccountId: payload.businessPortfolioId || existing.businessAccountId,
+                metaAppId: payload.metaAppId || existing.metaAppId,
+                verifyTokenHint: payload.verifyTokenHint || existing.verifyTokenHint,
                 autoAssignTeam: payload.autoAssignTeam,
                 webhookUrl: `/api/webhooks/meta/${workspaceId}`,
-                oauthConnectedAs: `Meta Suite App #${payload.metaAppId}`,
+                oauthConnectedAs: payload.metaAppId
+                  ? connectedLabel
+                  : existing.oauthConnectedAs || connectedLabel,
                 status: 'connected',
                 webhookHealthy: true,
                 metaSuiteLinked: true,
@@ -777,12 +783,14 @@ export const dataStore = {
             handle: handle || existing.handle,
             platformIdLabel,
             platformIdValue: platformIdValue || existing.platformIdValue,
-            businessAccountId: payload.businessPortfolioId,
-            metaAppId: payload.metaAppId,
-            verifyTokenHint: payload.verifyTokenHint,
+            businessAccountId: payload.businessPortfolioId || existing.businessAccountId,
+            metaAppId: payload.metaAppId || existing.metaAppId,
+            verifyTokenHint: payload.verifyTokenHint || existing.verifyTokenHint,
             autoAssignTeam: payload.autoAssignTeam,
             webhookUrl: `/api/webhooks/meta/${workspaceId}`,
-            oauthConnectedAs: `Meta Suite App #${payload.metaAppId}`,
+            oauthConnectedAs: payload.metaAppId
+              ? connectedLabel
+              : existing.oauthConnectedAs || connectedLabel,
             status: 'connected',
             webhookHealthy: true,
             metaSuiteLinked: true,
@@ -803,10 +811,10 @@ export const dataStore = {
         autoAssignTeam: payload.autoAssignTeam,
         platformIdLabel,
         platformIdValue,
-        businessAccountId: payload.businessPortfolioId,
-        metaAppId: payload.metaAppId,
-        verifyTokenHint: payload.verifyTokenHint,
-        oauthConnectedAs: `Meta Suite App #${payload.metaAppId}`,
+        businessAccountId: payload.businessPortfolioId || undefined,
+        metaAppId: payload.metaAppId || undefined,
+        verifyTokenHint: payload.verifyTokenHint || undefined,
+        oauthConnectedAs: connectedLabel,
         oauthScopes,
         webhookEvents: ['messages', 'messaging_postbacks'],
         metaSuiteLinked: true,
@@ -1814,17 +1822,21 @@ export const dataStore = {
   async upsertMessengerContact(
     workspaceId: string,
     psid: string,
-    timestampIso: string
+    timestampIso: string,
+    displayName?: string
   ): Promise<Contact> {
     const contactId = `ct_fb_${psid}`;
+    const cleanName = displayName?.trim() || '';
     if (isMongoConnected()) {
-      const existing = await ContactModel.findOneAndUpdate(
-        { id: contactId, workspaceId },
-        { $set: { lastSeenAt: timestampIso } },
-        { new: true }
-      ).lean<Record<string, any>>();
+      const existing = await ContactModel.findOne({ id: contactId, workspaceId });
       if (existing) {
-        const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(existing) as any;
+        existing.lastSeenAt = timestampIso;
+        if (cleanName && existing.name.startsWith('Messenger User ')) {
+          existing.name = cleanName;
+          existing.identities = [{ channel: 'facebook', handle: cleanName, verified: true }] as any;
+        }
+        await existing.save();
+        const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(existing.toObject()) as any;
         void _w;
         void _p;
         return rest as Contact;
@@ -1834,14 +1846,20 @@ export const dataStore = {
         id: contactId,
         workspaceId,
         psid,
-        name: `Messenger User ${shortId}`,
+        name: cleanName || `Messenger User ${shortId}`,
         email: '',
         phone: '',
         location: 'Facebook Messenger',
         lifecycleStage: 'Lead' as const,
         tags: ['Messenger'],
         customFields: [{ id: `cf_psid_${psid}`, key: 'Messenger PSID', value: psid }],
-        identities: [{ channel: 'facebook' as const, handle: `PSID ${psid}`, verified: true }],
+        identities: [
+          {
+            channel: 'facebook' as const,
+            handle: cleanName || `PSID ${psid}`,
+            verified: true,
+          },
+        ],
         notes: [],
         totalConversations: 1,
         lifetimeValue: 0,
@@ -1857,6 +1875,10 @@ export const dataStore = {
     const existing = mem.contacts.find((c) => c.id === contactId && c.workspaceId === workspaceId);
     if (existing) {
       existing.lastSeenAt = timestampIso;
+      if (cleanName && existing.name.startsWith('Messenger User ')) {
+        existing.name = cleanName;
+        existing.identities = [{ channel: 'facebook', handle: cleanName, verified: true }];
+      }
       const { workspaceId: _w, psid: _p, ...rest } = existing;
       void _w;
       void _p;
@@ -1867,14 +1889,20 @@ export const dataStore = {
       id: contactId,
       workspaceId,
       psid,
-      name: `Messenger User ${shortId}`,
+      name: cleanName || `Messenger User ${shortId}`,
       email: '',
       phone: '',
       location: 'Facebook Messenger',
       lifecycleStage: 'Lead',
       tags: ['Messenger'],
       customFields: [{ id: `cf_psid_${psid}`, key: 'Messenger PSID', value: psid }],
-      identities: [{ channel: 'facebook', handle: `PSID ${psid}`, verified: true }],
+      identities: [
+        {
+          channel: 'facebook',
+          handle: cleanName || `PSID ${psid}`,
+          verified: true,
+        },
+      ],
       notes: [],
       totalConversations: 1,
       lifetimeValue: 0,
@@ -1896,12 +1924,18 @@ export const dataStore = {
     timestampIso: string
   ): Promise<Conversation & { psid: string }> {
     const convId = `conv_fb_${psid}`;
+    const desiredSubject = pageName ? `Messenger · ${pageName}` : `Messenger · ${contact.name}`;
     if (isMongoConnected()) {
-      const existing = await ConversationModel.findOne({ id: convId, workspaceId }).lean<
-        Record<string, any>
-      >();
+      const existing = await ConversationModel.findOne({ id: convId, workspaceId });
       if (existing) {
-        const { workspaceId: _w, ...rest } = stripMongoMeta(existing) as any;
+        if (
+          pageName &&
+          existing.subject.startsWith('Messenger · Messenger User ')
+        ) {
+          existing.subject = desiredSubject;
+          await existing.save();
+        }
+        const { workspaceId: _w, ...rest } = stripMongoMeta(existing.toObject()) as any;
         void _w;
         return rest as Conversation & { psid: string };
       }
@@ -1917,7 +1951,7 @@ export const dataStore = {
         isSpam: false,
         assignedAgentId: null,
         assignedTeam: autoAssignTeam || 'Customer Operations',
-        subject: pageName ? `Messenger · ${pageName}` : `Messenger · ${contact.name}`,
+        subject: desiredSubject,
         lastMessagePreview: '',
         lastMessageAt: timestampIso,
         unreadCount: 0,
@@ -1933,6 +1967,9 @@ export const dataStore = {
 
     const existing = mem.conversations.find((c) => c.id === convId && c.workspaceId === workspaceId);
     if (existing) {
+      if (pageName && existing.subject.startsWith('Messenger · Messenger User ')) {
+        existing.subject = desiredSubject;
+      }
       const { workspaceId: _w, ...rest } = existing;
       void _w;
       return structuredClone(rest) as Conversation & { psid: string };
@@ -1949,7 +1986,7 @@ export const dataStore = {
       isSpam: false,
       assignedAgentId: null,
       assignedTeam: autoAssignTeam || 'Customer Operations',
-      subject: pageName ? `Messenger · ${pageName}` : `Messenger · ${contact.name}`,
+      subject: desiredSubject,
       lastMessagePreview: '',
       lastMessageAt: timestampIso,
       unreadCount: 0,

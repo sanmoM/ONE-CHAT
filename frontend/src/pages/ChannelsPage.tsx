@@ -35,6 +35,7 @@ import {
   useSaveMessengerConfigMutation,
   useStartNgrokMutation,
   useStopNgrokMutation,
+  useSyncMessengerMessagesMutation,
   useTeamsQuery,
   useTestMessengerVerifyMutation,
   useUpdateChannelMutation,
@@ -125,6 +126,7 @@ export function ChannelsPage() {
   const saveMessengerConfig = useSaveMessengerConfigMutation();
   const testMessengerVerify = useTestMessengerVerifyMutation();
   const clearMessengerEvents = useClearMessengerEventsMutation();
+  const syncMessengerMessages = useSyncMessengerMessagesMutation();
   const startNgrok = useStartNgrokMutation();
   const stopNgrok = useStopNgrokMutation();
   const { pushToast, setActiveSection, activeWorkspaceId } = useAppStore();
@@ -189,6 +191,7 @@ export function ChannelsPage() {
   const [ngrokAuthtokenInput, setNgrokAuthtokenInput] = useState('');
   const [ngrokDomainInput, setNgrokDomainInput] = useState('');
   const [ngrokError, setNgrokError] = useState<string | null>(null);
+  const [metaHubBanner, setMetaHubBanner] = useState<{ ok: boolean; message: string } | null>(null);
 
   const form = useForm<z.infer<typeof addChannelSchema>>({
     resolver: zodResolver(addChannelSchema),
@@ -223,6 +226,9 @@ export function ChannelsPage() {
     setMsMetaAppId(messengerState.config.metaAppId || '');
     setMsVerifyToken(messengerState.config.verifyToken || '');
     setMsTeam(messengerState.config.autoAssignTeam || 'Customer Operations');
+    setMetaAppId((prev) => prev || messengerState.config.metaAppId || '');
+    setFbPageId((prev) => prev || messengerState.config.pageId || '');
+    setFbPageName((prev) => prev || messengerState.config.pageName || '');
   }, [
     messengerState?.config?.pageId,
     messengerState?.config?.pageName,
@@ -265,138 +271,208 @@ export function ChannelsPage() {
     setOauthStep('authorizing');
     const guide = PLATFORM_SETUP_GUIDES[values.type as ChannelType];
 
-    if (values.type === 'facebook') {
-      const ms = await saveMessengerConfig.mutateAsync({
-        pageId: values.platformIdValue?.trim() || '',
-        pageName: values.handle.trim() || values.name.trim(),
+    try {
+      if (values.type === 'facebook') {
+        const ms = await saveMessengerConfig.mutateAsync({
+          pageId: values.platformIdValue?.trim() || '',
+          pageName: values.handle.trim() || values.name.trim(),
+          autoAssignTeam: values.autoAssignTeam,
+          pageAccessToken: addTransientToken.trim() || undefined,
+          disconnected: false,
+        });
+        setAddTransientToken('');
+        setOauthResult(
+          ms.config.verifiedAt
+            ? {
+                ok: true,
+                message: `Facebook Page saved and Messenger Webhook is verified (${liveMessengerCallbackUrl}).`,
+              }
+            : {
+                ok: false,
+                message: `Page saved on server. Open the Messenger Webhook (Live) tab to copy your Callback URL and Verify Token into Meta for Developers.`,
+              }
+        );
+        setOauthStep('callback');
+        return;
+      }
+
+      await new Promise((r) => setTimeout(r, 450));
+      await createChannel.mutateAsync({
+        type: values.type as ChannelType,
+        name: values.name,
+        handle: values.handle,
         autoAssignTeam: values.autoAssignTeam,
-        pageAccessToken: addTransientToken.trim() || undefined,
-        disconnected: false,
+        platformIdLabel: guide.primaryIdLabel,
+        platformIdValue: values.platformIdValue?.trim() || '',
+        oauthScopes: guide.requiredScopes,
+        webhookEvents: guide.webhookEvents,
+        oauthConnectedAs:
+          values.type === 'telegram'
+            ? 'BotFather Webhook Registered'
+            : values.type === 'tiktok'
+            ? 'Pending Partner API Approval'
+            : values.type === 'linkedin'
+            ? 'LinkedIn App Pending Verification'
+            : 'OAuth 2.0 Token Granted',
       });
+
+      // Never keep raw credentials in client memory
       setAddTransientToken('');
+
       setOauthResult(
-        ms.config.verifiedAt
+        values.type === 'tiktok'
           ? {
-              ok: true,
-              message: `Facebook Page saved and Messenger Webhook is verified (${liveMessengerCallbackUrl}).`,
+              ok: false,
+              message:
+                'Account staged. TikTok Business Messaging requires partner API review approval before inbound webhooks activate.',
+            }
+          : values.type === 'linkedin'
+          ? {
+              ok: false,
+              message:
+                'LinkedIn Organization URN staged. Complete LinkedIn Community Management / Messaging API verification and run Test Webhook.',
             }
           : {
-              ok: false,
-              message: `Page saved on server. Open the Messenger Webhook (Live) tab to copy your Callback URL and Verify Token into Meta for Developers.`,
+              ok: true,
+              message: `OAuth callback succeeded. ${values.name} is verified and receiving live webhooks.`,
             }
       );
       setOauthStep('callback');
-      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to connect channel.';
+      setOauthResult({ ok: false, message });
+      setOauthStep('callback');
+      pushToast({ title: 'Channel connection failed', description: message, variant: 'error' });
     }
-
-    await new Promise((r) => setTimeout(r, 450));
-    await createChannel.mutateAsync({
-      type: values.type as ChannelType,
-      name: values.name,
-      handle: values.handle,
-      autoAssignTeam: values.autoAssignTeam,
-      platformIdLabel: guide.primaryIdLabel,
-      platformIdValue: values.platformIdValue?.trim() || '',
-      oauthScopes: guide.requiredScopes,
-      webhookEvents: guide.webhookEvents,
-      oauthConnectedAs:
-        values.type === 'telegram'
-          ? 'BotFather Webhook Registered'
-          : values.type === 'tiktok'
-          ? 'Pending Partner API Approval'
-          : values.type === 'linkedin'
-          ? 'LinkedIn App Pending Verification'
-          : 'OAuth 2.0 Token Granted',
-    });
-
-    // Never keep raw credentials in client memory
-    setAddTransientToken('');
-
-    setOauthResult(
-      values.type === 'tiktok'
-        ? {
-            ok: false,
-            message:
-              'Account staged. TikTok Business Messaging requires partner API review approval before inbound webhooks activate.',
-          }
-        : values.type === 'linkedin'
-        ? {
-            ok: false,
-            message:
-              'LinkedIn Organization URN staged. Complete LinkedIn Community Management / Messaging API verification and run Test Webhook.',
-          }
-        : {
-            ok: true,
-            message: `OAuth callback succeeded. ${values.name} is verified and receiving live webhooks.`,
-          }
-    );
-    setOauthStep('callback');
   });
 
   const handleSaveDrawerConfig = async () => {
     if (!activeDetail) return;
-    await updateChannel.mutateAsync({
-      id: activeDetail.id,
-      name: editName.trim() || activeDetail.name,
-      handle: editHandle.trim() || activeDetail.handle,
-      platformIdValue: editPlatformId.trim(),
-      businessAccountId: editBusinessId.trim(),
-      autoAssignTeam: editTeam,
-      verifyTokenHint: editVerifyHint.trim(),
-      oauthConnectedAs: transientTokenInput.trim()
-        ? `${CHANNEL_META[activeDetail.type].label} Token Rotated`
-        : activeDetail.oauthConnectedAs,
-    });
-    setTransientTokenInput('');
-    pushToast({
-      title: `${editName} configuration saved`,
-      description: 'Public identifiers and routing rules updated.',
-      variant: 'success',
-    });
+    try {
+      await updateChannel.mutateAsync({
+        id: activeDetail.id,
+        name: editName.trim() || activeDetail.name,
+        handle: editHandle.trim() || activeDetail.handle,
+        platformIdValue: editPlatformId.trim(),
+        businessAccountId: editBusinessId.trim(),
+        autoAssignTeam: editTeam,
+        verifyTokenHint: editVerifyHint.trim(),
+        oauthConnectedAs: transientTokenInput.trim()
+          ? `${CHANNEL_META[activeDetail.type].label} Token Rotated`
+          : activeDetail.oauthConnectedAs,
+      });
+      setTransientTokenInput('');
+      pushToast({
+        title: `${editName} configuration saved`,
+        description: 'Public identifiers and routing rules updated.',
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Unable to save configuration',
+        description: err instanceof Error ? err.message : 'Server rejected channel update.',
+        variant: 'error',
+      });
+    }
   };
 
   const handleRunWebhookTest = async () => {
     if (!activeDetail) return;
-    const res = await verifyWebhook.mutateAsync(activeDetail.id);
-    setWebhookTestResult({ ok: res.ok, message: res.message });
-    pushToast({
-      title: res.ok ? 'Webhook handshake verified' : 'Webhook verification pending',
-      description: res.message,
-      variant: res.ok ? 'success' : 'error',
-    });
+    try {
+      const res = await verifyWebhook.mutateAsync(activeDetail.id);
+      setWebhookTestResult({ ok: res.ok, message: res.message });
+      pushToast({
+        title: res.ok ? 'Webhook handshake verified' : 'Webhook verification pending',
+        description: res.message,
+        variant: res.ok ? 'success' : 'error',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Webhook test failed.';
+      setWebhookTestResult({ ok: false, message });
+      pushToast({ title: 'Webhook test failed', description: message, variant: 'error' });
+    }
   };
 
   const handleSaveMetaSuite = async (e: React.FormEvent) => {
     e.preventDefault();
+    setMetaHubBanner(null);
+
     if (!enableWhatsapp && !enableInstagram && !enableFacebook) {
+      const msg = 'Enable WhatsApp, Instagram, or Messenger to link your Meta App.';
+      setMetaHubBanner({ ok: false, message: msg });
       pushToast({
         title: 'Select at least one Meta platform',
-        description: 'Enable WhatsApp, Instagram, or Messenger to link your Meta App.',
+        description: msg,
         variant: 'error',
       });
       return;
     }
-    const updated = await connectMetaSuite.mutateAsync({
-      metaAppId: metaAppId.trim(),
-      businessPortfolioId: metaPortfolioId.trim(),
-      verifyTokenHint: metaVerifyHint.trim(),
-      autoAssignTeam: metaTeam,
-      enableWhatsapp,
-      whatsappPhoneId: waPhoneId.trim(),
-      whatsappDisplayPhone: waDisplayPhone.trim(),
-      enableInstagram,
-      instagramAccountId: igAccountId.trim(),
-      instagramHandle: igHandle.trim(),
-      enableFacebook,
-      facebookPageId: fbPageId.trim(),
-      facebookPageName: fbPageName.trim(),
-    });
-    setMetaTransientSecret('');
-    pushToast({
-      title: `Meta All-Platform Chat synchronized (${updated.length} channels)`,
-      description: 'Shared Meta Graph webhook and verify token applied across selected channels.',
-      variant: 'success',
-    });
+
+    const hasAnyIdentifier = Boolean(
+      metaAppId.trim() ||
+        metaPortfolioId.trim() ||
+        (enableWhatsapp && (waPhoneId.trim() || waDisplayPhone.trim())) ||
+        (enableInstagram && (igAccountId.trim() || igHandle.trim())) ||
+        (enableFacebook && (fbPageId.trim() || fbPageName.trim()))
+    );
+
+    if (!hasAnyIdentifier) {
+      const msg =
+        'Enter your Meta App ID or at least one WhatsApp, Instagram, or Facebook Page ID/handle before saving.';
+      setMetaHubBanner({ ok: false, message: msg });
+      pushToast({ title: 'Meta details required', description: msg, variant: 'error' });
+      return;
+    }
+
+    try {
+      const updated = await connectMetaSuite.mutateAsync({
+        metaAppId: metaAppId.trim(),
+        businessPortfolioId: metaPortfolioId.trim(),
+        verifyTokenHint: metaVerifyHint.trim(),
+        autoAssignTeam: metaTeam,
+        pageAccessToken: metaTransientSecret.trim() || undefined,
+        enableWhatsapp,
+        whatsappPhoneId: waPhoneId.trim(),
+        whatsappDisplayPhone: waDisplayPhone.trim(),
+        enableInstagram,
+        instagramAccountId: igAccountId.trim(),
+        instagramHandle: igHandle.trim(),
+        enableFacebook,
+        facebookPageId: fbPageId.trim(),
+        facebookPageName: fbPageName.trim(),
+      });
+      const usedToken = Boolean(metaTransientSecret.trim() || messengerState?.config.hasPageAccessToken);
+      setMetaTransientSecret('');
+
+      let syncNote = 'Shared Meta Graph webhook, access token, and Page configuration saved.';
+      if (enableFacebook && usedToken) {
+        try {
+          const syncRes = await syncMessengerMessages.mutateAsync();
+          syncNote = `Synced ${syncRes.syncedConversations} Facebook thread(s), ${syncRes.importedMessages} message(s)${syncRes.subscribed ? ' · Webhook subscribed' : ''}.`;
+        } catch (syncErr) {
+          syncNote =
+            syncErr instanceof Error
+              ? `Saved config, but Graph sync reported: ${syncErr.message}`
+              : syncNote;
+        }
+      }
+
+      const successMsg = `Meta All-Platform Chat synchronized (${updated.length} channel${updated.length === 1 ? '' : 's'} linked).`;
+      setMetaHubBanner({ ok: true, message: `${successMsg} ${syncNote}` });
+      pushToast({
+        title: successMsg,
+        description: syncNote,
+        variant: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save Meta Suite configuration.';
+      setMetaHubBanner({ ok: false, message: msg });
+      pushToast({
+        title: 'Meta Suite save failed',
+        description: msg,
+        variant: 'error',
+      });
+    }
   };
 
   const filtered = channels.filter((ch) => {
@@ -479,32 +555,71 @@ export function ChannelsPage() {
 
   const handleSaveMessengerLive = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveMessengerConfig.mutateAsync({
-      pageId: msPageId.trim(),
-      pageName: msPageName.trim(),
-      metaAppId: msMetaAppId.trim(),
-      verifyToken: msVerifyToken.trim() || undefined,
-      autoAssignTeam: msTeam,
-      appSecret: msAppSecretInput.trim() || undefined,
-      pageAccessToken: msPageTokenInput.trim() || undefined,
-    });
-    setMsAppSecretInput('');
-    setMsPageTokenInput('');
-    pushToast({
-      title: 'Messenger Webhook configuration saved',
-      description: 'Verify token, Page metadata, and server credentials updated.',
-      variant: 'success',
-    });
+    try {
+      await saveMessengerConfig.mutateAsync({
+        pageId: msPageId.trim(),
+        pageName: msPageName.trim(),
+        metaAppId: msMetaAppId.trim(),
+        verifyToken: msVerifyToken.trim() || undefined,
+        autoAssignTeam: msTeam,
+        appSecret: msAppSecretInput.trim() || undefined,
+        pageAccessToken: msPageTokenInput.trim() || undefined,
+      });
+      setMsAppSecretInput('');
+      setMsPageTokenInput('');
+      pushToast({
+        title: 'Messenger Webhook configuration saved',
+        description: 'Verify token, Page metadata, and server credentials updated.',
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Failed to save Messenger config',
+        description: err instanceof Error ? err.message : 'Server rejected Messenger update.',
+        variant: 'error',
+      });
+    }
   };
 
   const handleTestMessengerVerify = async () => {
-    const res = await testMessengerVerify.mutateAsync();
-    setMsTestBanner({ ok: res.ok, message: res.message });
-    pushToast({
-      title: res.ok ? 'Webhook verification passed' : 'Webhook verification failed',
-      description: res.message,
-      variant: res.ok ? 'success' : 'error',
-    });
+    try {
+      const res = await testMessengerVerify.mutateAsync();
+      setMsTestBanner({ ok: res.ok, message: res.message });
+      pushToast({
+        title: res.ok ? 'Webhook verification passed' : 'Webhook verification failed',
+        description: res.message,
+        variant: res.ok ? 'success' : 'error',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to test GET verification.';
+      setMsTestBanner({ ok: false, message });
+      pushToast({
+        title: 'Webhook verification failed',
+        description: message,
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleSyncMessengerMessages = async () => {
+    try {
+      const res = await syncMessengerMessages.mutateAsync();
+      const summary = `Synced ${res.syncedConversations} conversation(s) and imported ${res.importedMessages} message(s) from ${res.pageName || `Page ${res.pageId}`}${res.subscribed ? ' · Page webhook subscribed' : ''}.`;
+      setMsTestBanner({ ok: true, message: summary });
+      pushToast({
+        title: 'Facebook Page messages synced',
+        description: summary,
+        variant: 'success',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to sync Facebook Page messages.';
+      setMsTestBanner({ ok: false, message });
+      pushToast({
+        title: 'Facebook Page sync failed',
+        description: message,
+        variant: 'error',
+      });
+    }
   };
 
   return (
@@ -1113,15 +1228,28 @@ export function ChannelsPage() {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleTestMessengerVerify}
-                disabled={testMessengerVerify.isPending}
-              >
-                <Activity className="h-4 w-4" />
-                {testMessengerVerify.isPending ? 'Testing GET...' : 'Test GET Verification'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleTestMessengerVerify}
+                  disabled={testMessengerVerify.isPending}
+                >
+                  <Activity className="h-4 w-4" />
+                  {testMessengerVerify.isPending ? 'Testing GET...' : 'Test GET Verification'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleSyncMessengerMessages}
+                  disabled={syncMessengerMessages.isPending}
+                >
+                  <RefreshCw
+                    className={cn('h-4 w-4', syncMessengerMessages.isPending && 'animate-spin')}
+                  />
+                  {syncMessengerMessages.isPending ? 'Syncing Page...' : 'Sync Page Messages'}
+                </Button>
+              </div>
               <Button type="submit" disabled={saveMessengerConfig.isPending}>
                 <Webhook className="h-4 w-4" />
                 {saveMessengerConfig.isPending ? 'Saving...' : 'Save Messenger Config'}
@@ -1492,17 +1620,17 @@ export function ChannelsPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Meta Business Portfolio ID
+                  Meta Business Portfolio ID (Optional)
                 </label>
                 <Input
                   value={metaPortfolioId}
                   onChange={(e) => setMetaPortfolioId(e.target.value)}
-                  placeholder="Enter Business Portfolio ID"
+                  placeholder="Optional Business Portfolio ID"
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Webhook Verify Token Hint
+                  Webhook Verify Token Hint (Optional)
                 </label>
                 <Input
                   value={metaVerifyHint}
@@ -1529,6 +1657,7 @@ export function ChannelsPage() {
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                     Shared Meta Graph Webhook Callback URL
+                    {isNgrokLive ? ' · Live ngrok HTTPS' : ' · Local fallback'}
                   </span>
                   <button
                     type="button"
@@ -1692,6 +1821,24 @@ export function ChannelsPage() {
                 </div>
               </div>
             </div>
+
+            {metaHubBanner && (
+              <div
+                className={cn(
+                  'rounded-lg border p-3 text-xs flex items-start gap-2',
+                  metaHubBanner.ok
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300'
+                    : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300'
+                )}
+              >
+                {metaHubBanner.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                )}
+                <span>{metaHubBanner.message}</span>
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <p className="text-xs text-slate-500 dark:text-slate-400">

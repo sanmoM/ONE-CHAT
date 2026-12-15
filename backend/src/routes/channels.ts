@@ -46,21 +46,44 @@ const updateChannelSchema = z.object({
   metaSuiteLinked: z.boolean().optional(),
 });
 
-const metaSuiteSchema = z.object({
-  metaAppId: z.string().trim().min(1).max(80),
-  businessPortfolioId: z.string().trim().min(1).max(120),
-  verifyTokenHint: z.string().trim().min(1).max(120),
-  autoAssignTeam: z.string().trim().min(1).max(80),
-  enableFacebook: z.boolean(),
-  facebookPageId: z.string().trim().max(80).optional(),
-  facebookPageName: z.string().trim().max(120).optional(),
-  enableInstagram: z.boolean(),
-  instagramAccountId: z.string().trim().max(120).optional(),
-  instagramHandle: z.string().trim().max(120).optional(),
-  enableWhatsapp: z.boolean(),
-  whatsappPhoneId: z.string().trim().max(120).optional(),
-  whatsappDisplayPhone: z.string().trim().max(120).optional(),
-});
+const metaSuiteSchema = z
+  .object({
+    metaAppId: z.string().trim().max(80).optional().default(''),
+    businessPortfolioId: z.string().trim().max(120).optional().default(''),
+    verifyTokenHint: z.string().trim().max(120).optional().default(''),
+    autoAssignTeam: z
+      .string()
+      .trim()
+      .max(80)
+      .optional()
+      .transform((val) => val || 'Customer Operations'),
+    enableFacebook: z.boolean(),
+    facebookPageId: z.string().trim().max(80).optional().default(''),
+    facebookPageName: z.string().trim().max(120).optional().default(''),
+    enableInstagram: z.boolean(),
+    instagramAccountId: z.string().trim().max(120).optional().default(''),
+    instagramHandle: z.string().trim().max(120).optional().default(''),
+    enableWhatsapp: z.boolean(),
+    whatsappPhoneId: z.string().trim().max(120).optional().default(''),
+    whatsappDisplayPhone: z.string().trim().max(120).optional().default(''),
+  })
+  .refine(
+    (data) =>
+      Boolean(
+        data.metaAppId ||
+          data.businessPortfolioId ||
+          data.whatsappPhoneId ||
+          data.whatsappDisplayPhone ||
+          data.instagramAccountId ||
+          data.instagramHandle ||
+          data.facebookPageId ||
+          data.facebookPageName
+      ),
+    {
+      message:
+        'Enter your Meta App ID or at least one WhatsApp, Instagram, or Messenger account identifier.',
+    }
+  );
 
 router.get('/', requireAuth, async (req, res) => {
   const workspaceId = getWorkspaceId(req);
@@ -87,7 +110,11 @@ router.post('/', requireAuth, requireSameOriginOrHeader, async (req, res) => {
 router.post('/meta-suite', requireAuth, requireSameOriginOrHeader, async (req, res) => {
   const parsed = metaSuiteSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid Meta suite config' });
+    const firstIssue = parsed.error.issues[0];
+    const pathLabel = firstIssue?.path?.length ? `${firstIssue.path.join('.')}: ` : '';
+    return res
+      .status(400)
+      .json({ message: firstIssue ? `${pathLabel}${firstIssue.message}` : 'Invalid Meta suite config' });
   }
   const workspaceId = getWorkspaceId(req);
   const updated = await dataStore.connectMetaSuite(workspaceId, parsed.data);

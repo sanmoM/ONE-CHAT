@@ -29,7 +29,7 @@ import {
   Workspace,
 } from '@/types';
 
-export const SERVER_ORIGIN = import.meta.env.VITE_SERVER_ORIGIN || 'http://localhost:4000';
+export const SERVER_ORIGIN = import.meta.env.VITE_SERVER_ORIGIN || '';
 
 export class ApiError extends Error {
   status: number;
@@ -44,7 +44,7 @@ export class ApiError extends Error {
 }
 
 export const httpClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000/api/v1',
+  baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
   timeout: 12000,
   headers: {
     'Content-Type': 'application/json',
@@ -53,7 +53,7 @@ export const httpClient = axios.create({
 });
 
 const serverClient = axios.create({
-  baseURL: SERVER_ORIGIN,
+  baseURL: SERVER_ORIGIN || undefined,
   timeout: 12000,
   headers: {
     'Content-Type': 'application/json',
@@ -192,6 +192,20 @@ export const messengerApi = {
     serverClient
       .post<{ ok: boolean; status: number; message: string }>('/api/messenger/test-verify')
       .then((r) => r.data),
+  syncMessages: () =>
+    serverClient
+      .post<{
+        ok: boolean;
+        pageId: string;
+        pageName: string;
+        subscribed: boolean;
+        subscribeError?: string;
+        syncedConversations: number;
+        importedMessages: number;
+        error?: string;
+        state: MessengerServerState;
+      }>('/api/messenger/sync', {}, { timeout: 25000 })
+      .then((r) => r.data),
   clearEvents: () => serverClient.delete<{ ok: boolean }>('/api/messenger/events').then((r) => r.data),
   replyConversation: (
     conversationId: string,
@@ -283,6 +297,7 @@ export interface ConnectMetaSuitePayload {
   businessPortfolioId: string;
   verifyTokenHint: string;
   autoAssignTeam: string;
+  pageAccessToken?: string;
   enableFacebook: boolean;
   facebookPageId?: string;
   facebookPageName?: string;
@@ -358,6 +373,7 @@ export const channelApi = {
         pageName: payload.facebookPageName || '',
         metaAppId: payload.metaAppId,
         autoAssignTeam: payload.autoAssignTeam,
+        pageAccessToken: payload.pageAccessToken,
         disconnected: false,
       });
       if (ms.channel) results.push(ms.channel);

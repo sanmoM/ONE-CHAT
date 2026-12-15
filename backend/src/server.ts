@@ -1,4 +1,5 @@
 import http from 'node:http';
+import path from 'node:path';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -19,6 +20,7 @@ import { createTeamRouter } from './routes/team';
 import workspacesRouter from './routes/workspaces';
 import { getNgrokStatus, initNgrokFromEnv, stopNgrokTunnel } from './services/ngrokTunnel';
 
+dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 4000;
@@ -30,16 +32,18 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   app.use(
-    cors({
-      origin: (origin, callback) => {
-        if (isAllowedOrigin(origin)) {
-          return callback(null, true);
-        }
-        return callback(new Error('Origin not allowed by CORS'));
-      },
-      credentials: true,
-      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Workspace-Id', 'X-Requested-With'],
+    cors((req, callback) => {
+      const origin = req.header('origin');
+      const host = req.header('x-forwarded-host') || req.header('host');
+      if (isAllowedOrigin(origin, host)) {
+        return callback(null, {
+          origin: true,
+          credentials: true,
+          methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+          allowedHeaders: ['Content-Type', 'Authorization', 'X-Workspace-Id', 'X-Requested-With'],
+        });
+      }
+      return callback(new Error('Origin not allowed by CORS'));
     })
   );
 
@@ -47,13 +51,14 @@ async function startServer() {
   const io = new SocketIOServer(httpServer, {
     path: '/socket.io',
     cors: {
-      origin: (origin, callback) => {
-        if (isAllowedOrigin(origin)) {
-          return callback(null, true);
-        }
-        return callback(new Error('Origin not allowed'));
-      },
+      origin: true,
       credentials: true,
+    },
+    allowRequest: (req, callback) => {
+      const origin = req.headers.origin;
+      const fwdHost = req.headers['x-forwarded-host'];
+      const host = Array.isArray(fwdHost) ? fwdHost[0] : fwdHost || req.headers.host;
+      callback(null, isAllowedOrigin(origin, host));
     },
   });
 

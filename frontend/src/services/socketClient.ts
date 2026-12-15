@@ -29,7 +29,7 @@ export interface ClientToServerEvents {
 const SOCKET_URL =
   import.meta.env.VITE_WS_URL ||
   import.meta.env.VITE_SERVER_ORIGIN ||
-  'http://localhost:4000';
+  '';
 
 let socketInstance: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
 const seenNotificationIds = new Set<string>();
@@ -48,7 +48,7 @@ export function getSocketClient(): Socket<ServerToClientEvents, ClientToServerEv
       autoConnect: false,
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 8,
+      reconnectionAttempts: 20,
       reconnectionDelay: 1200,
     });
   }

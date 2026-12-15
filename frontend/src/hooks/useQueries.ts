@@ -57,7 +57,11 @@ export function useCreateWorkspaceMutation() {
 }
 
 export function useConversationsQuery() {
-  return useQuery({ queryKey: queryKeys.conversations, queryFn: inboxApi.listConversations });
+  return useQuery({
+    queryKey: queryKeys.conversations,
+    queryFn: inboxApi.listConversations,
+    refetchInterval: 15_000,
+  });
 }
 
 export function useSendMessageMutation() {
@@ -159,6 +163,20 @@ export function useClearMessengerEventsMutation() {
   return useMutation({
     mutationFn: messengerApi.clearEvents,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.messengerState }),
+  });
+}
+
+export function useSyncMessengerMessagesMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: messengerApi.syncMessages,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
+      qc.invalidateQueries({ queryKey: queryKeys.contacts });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+      qc.invalidateQueries({ queryKey: queryKeys.dashboard });
+    },
   });
 }
 

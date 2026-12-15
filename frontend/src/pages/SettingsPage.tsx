@@ -576,8 +576,11 @@ export function SettingsPage() {
                     </div>
                     <p className="text-xs text-slate-500 font-mono">
                       Workspace: {activeWorkspaceId || 'None'} · Base URL:{' '}
-                      {import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000/api/v1'} · Socket.IO:{' '}
-                      {isSocketLiveMode() ? 'Live WS' : 'Standby'}
+                      {import.meta.env.VITE_API_BASE_URL ||
+                        (typeof window !== 'undefined'
+                          ? `${window.location.origin}/api/v1`
+                          : '/api/v1')}{' '}
+                      · Socket.IO: {isSocketLiveMode() ? 'Live WS' : 'Standby'}
                     </p>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">

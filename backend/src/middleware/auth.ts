@@ -31,7 +31,8 @@ export function isAllowedOrigin(origin: string | undefined, hostHeader?: string)
   if (!origin) return true;
   try {
     const parsed = new URL(origin);
-    if (hostHeader && parsed.host === hostHeader) {
+    const normalizedHost = hostHeader?.split(',')[0]?.trim();
+    if (normalizedHost && parsed.host === normalizedHost) {
       return true;
     }
     const allowed = getAllowedOrigins();
