@@ -43,6 +43,61 @@ function ensureDependencies() {
   }
 }
 
+function getListeningPidsOnPort(port) {
+  try {
+    const out = execSync(`ss -tlnp "sport = :${Number(port)}" 2>/dev/null || true`, {
+      encoding: 'utf8',
+    });
+    const pids = new Set();
+    const regex = /pid=(\d+)/g;
+    let match;
+    while ((match = regex.exec(out)) !== null) {
+      const pid = Number(match[1]);
+      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+        pids.add(pid);
+      }
+    }
+    return [...pids];
+  } catch {
+    return [];
+  }
+}
+
+async function freeStalePort(port) {
+  const pids = getListeningPidsOnPort(port);
+  if (pids.length === 0) return;
+
+  for (const pid of pids) {
+    try {
+      const cmdlinePath = `/proc/${pid}/cmdline`;
+      const cmdline = fs.existsSync(cmdlinePath)
+        ? fs.readFileSync(cmdlinePath, 'utf8').replace(/\0/g, ' ')
+        : '';
+      if (
+        cmdline.includes(rootDir) ||
+        cmdline.includes('vite') ||
+        cmdline.includes('src/server.ts') ||
+        cmdline.includes('dist/server.js')
+      ) {
+        console.log(`[RelayDesk] Stopping stale process ${pid} on port ${port}...`);
+        process.kill(pid, 'SIGTERM');
+      }
+    } catch {
+      // Ignore permission or already-exited errors
+    }
+  }
+
+  await new Promise((r) => setTimeout(r, 400));
+
+  for (const pid of getListeningPidsOnPort(port)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Ignore
+    }
+  }
+}
+
 function checkHealth(port) {
   return new Promise((resolve) => {
     const req = http.get(
@@ -82,18 +137,12 @@ async function waitForBackend(port, isBackendAlive, timeoutMs = 20000) {
 const children = [];
 let shuttingDown = false;
 
-function killChildTree(child, signal = 'SIGTERM') {
+function killChild(child, signal = 'SIGTERM') {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   try {
-    if (child.pid) {
-      process.kill(-child.pid, signal);
-    }
+    child.kill(signal);
   } catch {
-    try {
-      child.kill(signal);
-    } catch {
-      // Ignore already-exited child
-    }
+    // Ignore already-exited child
   }
 }
 
@@ -102,12 +151,12 @@ function shutdown(exitCode = 0) {
   shuttingDown = true;
 
   for (const child of children) {
-    killChildTree(child, 'SIGTERM');
+    killChild(child, 'SIGTERM');
   }
 
   setTimeout(() => {
     for (const child of children) {
-      killChildTree(child, 'SIGKILL');
+      killChild(child, 'SIGKILL');
     }
     process.exit(exitCode);
   }, 1500).unref();
@@ -127,6 +176,8 @@ process.on('SIGTERM', () => shutdown(0));
 
 async function main() {
   ensureDependencies();
+  await freeStalePort(backendPort);
+  await freeStalePort(frontendPort);
 
   const backendBin =
     mode === 'dev' ? path.join(backendDir, 'node_modules', '.bin', 'tsx') : process.execPath;
@@ -136,7 +187,6 @@ async function main() {
   const backendChild = spawn(backendBin, backendArgs, {
     cwd: backendDir,
     stdio: 'inherit',
-    detached: true,
     env: {
       ...process.env,
       PORT: backendPort,
@@ -170,7 +220,6 @@ async function main() {
   const frontendChild = spawn(viteBin, viteArgs, {
     cwd: frontendDir,
     stdio: 'inherit',
-    detached: true,
     env: {
       ...process.env,
       VITE_PROXY_TARGET: `http://127.0.0.1:${backendPort}`,

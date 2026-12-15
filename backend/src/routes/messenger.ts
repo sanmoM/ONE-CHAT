@@ -173,7 +173,8 @@ interface MessengerSyncResult {
 
 async function syncFacebookPageMessenger(
   workspaceId: string,
-  io: SocketIOServer
+  io: SocketIOServer,
+  opts: { manual?: boolean } = {}
 ): Promise<MessengerSyncResult> {
   const cfg = await dataStore.getMessengerConfig(workspaceId);
   const pageToken = getActivePageToken(cfg);
@@ -412,11 +413,11 @@ async function syncFacebookPageMessenger(
     pageId: targetPageId,
     pageName: targetPageName,
     disconnected: false,
-    lastEventAt: nowIso,
-    inboundToday: cfg.inboundToday + importedMessages,
+    ...(importedMessages > 0 || !cfg.lastEventAt ? { lastEventAt: nowIso } : {}),
+    ...(importedMessages > 0 ? { inboundToday: cfg.inboundToday + importedMessages } : {}),
   });
 
-  if (importedMessages > 0 || syncedConversations > 0) {
+  if (importedMessages > 0 || opts.manual) {
     await dataStore.pushMessengerWebhookLog(workspaceId, {
       id: `wh_sync_${Date.now()}`,
       kind: 'message',
@@ -428,8 +429,13 @@ async function syncFacebookPageMessenger(
     });
   }
 
-  io.emit('messenger:webhook', { kind: 'sync', ok: true, timestamp: nowIso });
-  io.emit('conversation:updated', { conversationId: 'all_fb' });
+  if (importedMessages > 0 || opts.manual) {
+    io.emit('messenger:webhook', { kind: 'sync', ok: true, timestamp: nowIso });
+    io.emit('conversation:updated', { conversationId: 'all_fb' });
+  }
+  if (importedMessages > 0) {
+    io.emit('message:created', { conversationId: 'all_fb', messageId: `sync_${Date.now()}` });
+  }
 
   return {
     ok: true,
@@ -789,17 +795,54 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
   app.get('/webhooks/messenger', handleWebhookVerify);
   app.post('/webhooks/messenger', handleWebhookEvent);
 
-  const initialAutoSyncedWorkspaces = new Set<string>();
+  const lastGraphSyncAtByWorkspace = new Map<string, number>();
+  const inFlightGraphSyncByWorkspace = new Map<string, Promise<MessengerSyncResult>>();
+  const activeMessengerWorkspaces = new Set<string>();
+
+  const runDedupedSync = async (
+    workspaceId: string,
+    options: { manual?: boolean; minIntervalMs?: number } = {}
+  ): Promise<MessengerSyncResult | null> => {
+    const minIntervalMs = options.minIntervalMs ?? 4000;
+    const existing = inFlightGraphSyncByWorkspace.get(workspaceId);
+    if (existing) {
+      return existing;
+    }
+    const lastAt = lastGraphSyncAtByWorkspace.get(workspaceId) ?? 0;
+    if (!options.manual && Date.now() - lastAt < minIntervalMs) {
+      return null;
+    }
+
+    const promise = syncFacebookPageMessenger(workspaceId, io, { manual: options.manual })
+      .finally(() => {
+        lastGraphSyncAtByWorkspace.set(workspaceId, Date.now());
+        inFlightGraphSyncByWorkspace.delete(workspaceId);
+      });
+
+    inFlightGraphSyncByWorkspace.set(workspaceId, promise);
+    return promise;
+  };
+
+  // Background Graph API sync loop so inbound Facebook customer messages appear live in Inbox
+  setInterval(() => {
+    void (async () => {
+      const knownIds = await dataStore.listMessengerWorkspaceIds().catch(() => []);
+      const targets = new Set<string>([...activeMessengerWorkspaces, ...knownIds]);
+      for (const wsId of targets) {
+        const cfg = await dataStore.getMessengerConfig(wsId).catch(() => null);
+        if (!cfg || cfg.disconnected || !getActivePageToken(cfg)) continue;
+        await runDedupedSync(wsId, { manual: false, minIntervalMs: 5500 }).catch(() => {});
+      }
+    })();
+  }, 6000).unref();
 
   // Authenticated Messenger management endpoints
   app.get('/api/messenger/state', requireAuth, async (req, res) => {
     const workspaceId = getWorkspaceId(req);
-    if (!initialAutoSyncedWorkspaces.has(workspaceId)) {
-      initialAutoSyncedWorkspaces.add(workspaceId);
-      const cfg = await dataStore.getMessengerConfig(workspaceId);
-      if (!cfg.disconnected && !cfg.lastEventAt && getActivePageToken(cfg)) {
-        await syncFacebookPageMessenger(workspaceId, io).catch(() => {});
-      }
+    activeMessengerWorkspaces.add(workspaceId);
+    const cfg = await dataStore.getMessengerConfig(workspaceId);
+    if (!cfg.disconnected && getActivePageToken(cfg)) {
+      await runDedupedSync(workspaceId, { manual: false, minIntervalMs: 4000 }).catch(() => {});
     }
     const host = req.header('x-forwarded-host') || req.header('host');
     const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
@@ -867,7 +910,10 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     requireSameOriginOrHeader,
     async (req, res) => {
       const workspaceId = getWorkspaceId(req);
-      const result = await syncFacebookPageMessenger(workspaceId, io);
+      activeMessengerWorkspaces.add(workspaceId);
+      const result =
+        (await runDedupedSync(workspaceId, { manual: true, minIntervalMs: 0 })) ||
+        (await syncFacebookPageMessenger(workspaceId, io, { manual: true }));
       const host = req.header('x-forwarded-host') || req.header('host');
       const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
       const origin = host ? `${proto}://${host}` : undefined;

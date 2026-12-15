@@ -60,7 +60,7 @@ export function useConversationsQuery() {
   return useQuery({
     queryKey: queryKeys.conversations,
     queryFn: inboxApi.listConversations,
-    refetchInterval: 15_000,
+    refetchInterval: 6_000,
   });
 }
 
@@ -68,7 +68,10 @@ export function useSendMessageMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: inboxApi.sendMessage,
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.conversations }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+    },
   });
 }
 
@@ -213,7 +216,11 @@ export function useStopNgrokMutation() {
 }
 
 export function useContactsQuery() {
-  return useQuery({ queryKey: queryKeys.contacts, queryFn: contactApi.list });
+  return useQuery({
+    queryKey: queryKeys.contacts,
+    queryFn: contactApi.list,
+    refetchInterval: 10_000,
+  });
 }
 
 export function useCreateContactMutation() {

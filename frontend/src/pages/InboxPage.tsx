@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   Check,
@@ -98,6 +98,7 @@ export function InboxPage() {
   const [newNoteText, setNewNoteText] = useState('');
   const [newLabelText, setNewLabelText] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const categoryCounts = useMemo(() => {
     const nonSpam = conversations.filter((c) => !c.isSpam);
@@ -145,6 +146,10 @@ export function InboxPage() {
     conversations.find((c) => c.id === selectedConversationId) ??
     filteredConversations[0] ??
     conversations[0];
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeConversation?.id, activeConversation?.messages.length]);
 
   const activeContact = contacts.find((c) => c.id === activeConversation?.contactId);
   const contactHistory = useMemo(
@@ -751,6 +756,7 @@ export function InboxPage() {
                   </div>
                 );
               })}
+              <div ref={messagesEndRef} />
             </div>
 
             {/* AI Reply Suggestions Bar */}

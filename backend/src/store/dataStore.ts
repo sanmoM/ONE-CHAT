@@ -1683,6 +1683,28 @@ export const dataStore = {
   },
 
   // ---------------- FACEBOOK MESSENGER (PERSISTED IN MONGODB) ----------------
+  async listMessengerWorkspaceIds(): Promise<string[]> {
+    const ids = new Set<string>();
+    if (isMongoConnected()) {
+      const cfgs = await MessengerConfigModel.find({}).select('workspaceId').lean<Array<{ workspaceId?: string }>>();
+      for (const c of cfgs) {
+        if (c.workspaceId) ids.add(String(c.workspaceId));
+      }
+      const workspaces = await WorkspaceModel.find({}).select('id').lean<Array<{ id?: string }>>();
+      for (const w of workspaces) {
+        if (w.id) ids.add(String(w.id));
+      }
+      return [...ids];
+    }
+    for (const wsId of mem.messengerConfigs.keys()) {
+      ids.add(wsId);
+    }
+    for (const w of mem.workspaces) {
+      ids.add(w.id);
+    }
+    return [...ids];
+  },
+
   async resolveMessengerWorkspaceId(pageId?: string, verifyToken?: string): Promise<string> {
     if (isMongoConnected()) {
       if (pageId) {
@@ -2009,10 +2031,22 @@ export const dataStore = {
     if (isMongoConnected()) {
       const conv = await ConversationModel.findOne({ id: convId, workspaceId });
       if (!conv) return null;
-      conv.messages.push(msg as any);
+      if (!conv.messages.some((m: { id?: string }) => m.id === msg.id)) {
+        conv.messages.push(msg as any);
+        conv.messages.sort((a: { createdAt?: string }, b: { createdAt?: string }) =>
+          String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+        );
+      }
       if (!opts.isInternalNote) {
-        conv.lastMessagePreview = msg.content;
-        conv.lastMessageAt = msg.createdAt;
+        const latestPublic = [...conv.messages]
+          .reverse()
+          .find((m: { isInternalNote?: boolean }) => !m.isInternalNote) as
+          | { content: string; createdAt: string }
+          | undefined;
+        if (latestPublic) {
+          conv.lastMessagePreview = latestPublic.content;
+          conv.lastMessageAt = latestPublic.createdAt;
+        }
       }
       if (opts.incrementUnread) {
         conv.unreadCount = (conv.unreadCount || 0) + 1;
@@ -2028,10 +2062,16 @@ export const dataStore = {
 
     const conv = mem.conversations.find((c) => c.id === convId && c.workspaceId === workspaceId);
     if (!conv) return null;
-    conv.messages.push(msg);
+    if (!conv.messages.some((m) => m.id === msg.id)) {
+      conv.messages.push(msg);
+      conv.messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    }
     if (!opts.isInternalNote) {
-      conv.lastMessagePreview = msg.content;
-      conv.lastMessageAt = msg.createdAt;
+      const latestPublic = [...conv.messages].reverse().find((m) => !m.isInternalNote);
+      if (latestPublic) {
+        conv.lastMessagePreview = latestPublic.content;
+        conv.lastMessageAt = latestPublic.createdAt;
+      }
     }
     if (opts.incrementUnread) {
       conv.unreadCount += 1;
