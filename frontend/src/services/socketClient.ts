@@ -1,7 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { QueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/hooks/useQueries';
-import { useAppStore } from '@/store/useAppStore';
+import { triggerIncomingMessagePush } from '@/services/notifications';
 
 export type SocketStatus = 'connecting' | 'connected' | 'disconnected';
 
@@ -18,6 +18,7 @@ export interface ServerToClientEvents {
     detail: string;
     time: string;
     conversationId?: string;
+    avatarUrl?: string;
   }) => void;
 }
 
@@ -32,7 +33,6 @@ const SOCKET_URL =
   '';
 
 let socketInstance: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
-const seenNotificationIds = new Set<string>();
 
 export function isSocketLiveMode(): boolean {
   return typeof window !== 'undefined';
@@ -117,13 +117,9 @@ export function connectWorkspaceSocket(
     detail: string;
     time: string;
     conversationId?: string;
+    avatarUrl?: string;
   }) => {
-    if (seenNotificationIds.has(payload.id)) return;
-    seenNotificationIds.add(payload.id);
-    useAppStore.getState().pushToast({
-      title: payload.title,
-      description: payload.detail,
-    });
+    triggerIncomingMessagePush(payload);
   };
 
   socket.on('connect', handleConnect);

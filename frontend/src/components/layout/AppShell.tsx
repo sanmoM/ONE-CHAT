@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Bell,
+  BellRing,
   Bot,
   Building2,
   CheckCheck,
@@ -35,6 +36,12 @@ import {
   useConversationsQuery,
   useWorkspacesQuery,
 } from '@/hooks/useQueries';
+import {
+  BrowserPushPermission,
+  getBrowserPushPermission,
+  requestBrowserPushPermission,
+  triggerIncomingMessagePush,
+} from '@/services/notifications';
 import { NavSection } from '@/types';
 import { cn } from '@/lib/utils';
 import { Avatar } from '@/components/ui/avatar';
@@ -91,12 +98,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   } = useAppStore();
 
   const { data: workspaces = [] } = useWorkspacesQuery();
-  const { data: conversations = [] } = useConversationsQuery();
+  const conversationsQuery = useConversationsQuery();
+  const conversations = conversationsQuery.data ?? [];
   const { data: contacts = [] } = useContactsQuery();
   const { data: channels = [] } = useChannelsQuery();
 
   const [cmdSearch, setCmdSearch] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
+  const [pushPerm, setPushPerm] = useState<BrowserPushPermission>(() => getBrowserPushPermission());
+
+  const baselineLoadedRef = useRef(false);
+  const knownMessageIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!conversationsQuery.isSuccess) return;
+
+    if (!baselineLoadedRef.current) {
+      baselineLoadedRef.current = true;
+      for (const conv of conversations) {
+        for (const msg of conv.messages) {
+          knownMessageIdsRef.current.add(msg.id);
+        }
+      }
+      return;
+    }
+
+    for (const conv of conversations) {
+      const contact = contacts.find((c) => c.id === conv.contactId);
+      for (const msg of conv.messages) {
+        if (knownMessageIdsRef.current.has(msg.id)) continue;
+        knownMessageIdsRef.current.add(msg.id);
+        if (msg.senderType === 'customer' && !msg.isInternalNote) {
+          const senderName = contact?.name || msg.senderName || 'Customer';
+          triggerIncomingMessagePush({
+            id: `notif_${msg.id}`,
+            title: `New message from ${senderName}`,
+            detail: msg.content || '[Attachment]',
+            time: 'Just now',
+            conversationId: conv.id,
+            avatarUrl: contact?.avatarUrl || msg.senderAvatar,
+          });
+        }
+      }
+    }
+  }, [conversations, conversationsQuery.isSuccess, contacts]);
 
   const unreadTotal = conversations.reduce((sum, c) => sum + c.unreadCount, 0);
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
@@ -326,18 +371,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
 
             {/* Availability Status */}
-            <select
-              aria-label="Agent availability"
-              value={currentUser.availability}
-              onChange={(e) =>
-                setCurrentUserAvailability(e.target.value as 'online' | 'away' | 'offline')
-              }
-              className="hidden sm:block h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
-            >
-              <option value="online">Online</option>
-              <option value="away">Away</option>
-              <option value="offline">Offline</option>
-            </select>
+            <div className="hidden sm:flex items-center gap-1.5 h-9 rounded-lg border border-slate-200 bg-white px-2.5 dark:border-slate-800 dark:bg-slate-900">
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full shrink-0',
+                  currentUser.availability === 'online'
+                    ? 'bg-emerald-500'
+                    : currentUser.availability === 'away'
+                    ? 'bg-amber-400'
+                    : 'bg-slate-400'
+                )}
+              />
+              <select
+                aria-label="Agent availability"
+                value={currentUser.availability}
+                onChange={(e) =>
+                  setCurrentUserAvailability(e.target.value as 'online' | 'away' | 'offline')
+                }
+                className="bg-transparent text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none"
+              >
+                <option value="online">Online</option>
+                <option value="away">Away</option>
+                <option value="offline">Offline</option>
+              </select>
+            </div>
 
             {/* Notifications Menu */}
             <Popover
@@ -372,6 +429,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <CheckCheck className="h-3 w-3" /> Mark all read
                 </button>
               </div>
+              {pushPerm !== 'unsupported' && (
+                <div className="px-3.5 py-2 bg-slate-50/80 dark:bg-slate-950/60 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    <BellRing className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                    {pushPerm === 'granted'
+                      ? 'Browser push alerts active'
+                      : pushPerm === 'denied'
+                      ? 'Browser push blocked in site settings'
+                      : 'Enable desktop push alerts'}
+                  </span>
+                  {pushPerm === 'default' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await requestBrowserPushPermission();
+                        setPushPerm(res);
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:underline dark:text-blue-400 cursor-pointer shrink-0"
+                    >
+                      Enable
+                    </button>
+                  )}
+                  {pushPerm === 'granted' && (
+                    <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                  )}
+                </div>
+              )}
               <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                 {notifications.length === 0 ? (
                   <p className="px-3.5 py-6 text-center text-xs text-slate-400">
@@ -391,19 +475,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         setNotifOpen(false);
                       }}
                       className={cn(
-                        'w-full px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer',
+                        'w-full px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer flex items-start gap-2.5',
                         !n.read && 'bg-blue-50/40 dark:bg-blue-950/20'
                       )}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {n.title}
+                      <Avatar
+                        src={n.avatarUrl}
+                        name={n.title.replace(/^New message from\s*/i, '') || 'User'}
+                        size="xs"
+                        status="online"
+                        className="mt-0.5"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {n.title}
+                          </p>
+                          <span className="text-[10px] text-slate-400 shrink-0">{n.time}</span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                          {n.detail}
                         </p>
-                        <span className="text-[10px] text-slate-400 shrink-0">{n.time}</span>
                       </div>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                        {n.detail}
-                      </p>
                     </button>
                   ))
                 )}
@@ -432,6 +525,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     src={currentUser.avatarUrl}
                     name={currentUser.name || currentUser.email || 'Account'}
                     size="xs"
+                    status={currentUser.availability}
                   />
                   <span className="hidden md:inline text-xs font-medium text-slate-800 dark:text-slate-200 max-w-[100px] truncate">
                     {currentUser.name || currentUser.email || 'Account'}

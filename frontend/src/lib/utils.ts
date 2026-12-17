@@ -19,6 +19,14 @@ export function formatRelativeTime(isoDate: string): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+export function isUserActiveOnline(isoDate?: string, windowMinutes = 15): boolean {
+  if (!isoDate) return false;
+  const ts = new Date(isoDate).getTime();
+  if (Number.isNaN(ts)) return false;
+  const diffMs = Date.now() - ts;
+  return diffMs >= -60_000 && diffMs <= windowMinutes * 60_000;
+}
+
 export function formatTime(isoDate: string): string {
   return new Date(isoDate).toLocaleTimeString('en-US', {
     hour: 'numeric',

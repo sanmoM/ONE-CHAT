@@ -152,6 +152,7 @@ export interface Message {
     name: string;
     size: string;
     type: 'image' | 'pdf' | 'order';
+    url?: string;
   };
   translatedText?: string;
 }
@@ -191,6 +192,7 @@ export interface AppNotification {
   time: string;
   read: boolean;
   conversationId?: string;
+  avatarUrl?: string;
 }
 
 export interface AutomationStep {

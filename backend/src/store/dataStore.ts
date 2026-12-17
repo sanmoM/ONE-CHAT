@@ -1845,19 +1845,32 @@ export const dataStore = {
     workspaceId: string,
     psid: string,
     timestampIso: string,
-    displayName?: string
+    displayName?: string,
+    avatarUrl?: string
   ): Promise<Contact> {
     const contactId = `ct_fb_${psid}`;
     const cleanName = displayName?.trim() || '';
+    const cleanAvatar = avatarUrl && avatarUrl.startsWith('https://') ? avatarUrl : undefined;
     if (isMongoConnected()) {
       const existing = await ContactModel.findOne({ id: contactId, workspaceId });
       if (existing) {
-        existing.lastSeenAt = timestampIso;
+        let dirty = false;
+        if (!existing.lastSeenAt || timestampIso > existing.lastSeenAt) {
+          existing.lastSeenAt = timestampIso;
+          dirty = true;
+        }
         if (cleanName && existing.name.startsWith('Messenger User ')) {
           existing.name = cleanName;
           existing.identities = [{ channel: 'facebook', handle: cleanName, verified: true }] as any;
+          dirty = true;
         }
-        await existing.save();
+        if (cleanAvatar && existing.avatarUrl !== cleanAvatar) {
+          existing.avatarUrl = cleanAvatar;
+          dirty = true;
+        }
+        if (dirty) {
+          await existing.save();
+        }
         const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(existing.toObject()) as any;
         void _w;
         void _p;
@@ -1873,6 +1886,7 @@ export const dataStore = {
         phone: '',
         location: 'Facebook Messenger',
         lifecycleStage: 'Lead' as const,
+        avatarUrl: cleanAvatar,
         tags: ['Messenger'],
         customFields: [{ id: `cf_psid_${psid}`, key: 'Messenger PSID', value: psid }],
         identities: [
@@ -1896,10 +1910,15 @@ export const dataStore = {
 
     const existing = mem.contacts.find((c) => c.id === contactId && c.workspaceId === workspaceId);
     if (existing) {
-      existing.lastSeenAt = timestampIso;
+      if (!existing.lastSeenAt || timestampIso > existing.lastSeenAt) {
+        existing.lastSeenAt = timestampIso;
+      }
       if (cleanName && existing.name.startsWith('Messenger User ')) {
         existing.name = cleanName;
         existing.identities = [{ channel: 'facebook', handle: cleanName, verified: true }];
+      }
+      if (cleanAvatar && existing.avatarUrl !== cleanAvatar) {
+        existing.avatarUrl = cleanAvatar;
       }
       const { workspaceId: _w, psid: _p, ...rest } = existing;
       void _w;
@@ -1916,6 +1935,7 @@ export const dataStore = {
       phone: '',
       location: 'Facebook Messenger',
       lifecycleStage: 'Lead',
+      avatarUrl: cleanAvatar,
       tags: ['Messenger'],
       customFields: [{ id: `cf_psid_${psid}`, key: 'Messenger PSID', value: psid }],
       identities: [

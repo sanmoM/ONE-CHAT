@@ -126,31 +126,66 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
   };
 }
 
+const profileEnrichAttemptedAt = new Map<string, number>();
+const syncedWorkspacesOnce = new Set<string>();
+
 async function enrichFacebookProfile(
   workspaceId: string,
   psid: string,
   pageToken: string,
-  io: SocketIOServer
+  io: SocketIOServer,
+  force = false
 ): Promise<void> {
   if (!/^[0-9]{5,32}$/.test(psid) || !pageToken) return;
+  const cacheKey = `${workspaceId}:${psid}`;
+  const lastAttempt = profileEnrichAttemptedAt.get(cacheKey) ?? 0;
+  if (!force && Date.now() - lastAttempt < 30 * 60 * 1000) {
+    return;
+  }
+  profileEnrichAttemptedAt.set(cacheKey, Date.now());
+
   try {
+    let fullName = '';
+    let avatarUrl: string | undefined;
+
     const url = new URL(`https://graph.facebook.com/v21.0/${psid}`);
     url.searchParams.set('fields', 'first_name,last_name,profile_pic');
     url.searchParams.set('access_token', pageToken);
 
     const resp = await fetch(url.toString(), { method: 'GET' });
-    if (!resp.ok) return;
-    const data = (await resp.json()) as {
-      first_name?: string;
-      last_name?: string;
-      profile_pic?: string;
-    };
-    const fullName = [data.first_name, data.last_name].filter(Boolean).join(' ').trim();
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        first_name?: string;
+        last_name?: string;
+        profile_pic?: string;
+      };
+      fullName = [data.first_name, data.last_name].filter(Boolean).join(' ').trim();
+      if (data.profile_pic && data.profile_pic.startsWith('https://')) {
+        avatarUrl = data.profile_pic;
+      }
+    }
+
+    if (!avatarUrl) {
+      const picUrl = new URL(`https://graph.facebook.com/v21.0/${psid}/picture`);
+      picUrl.searchParams.set('type', 'normal');
+      picUrl.searchParams.set('redirect', 'false');
+      picUrl.searchParams.set('access_token', pageToken);
+      const picResp = await fetch(picUrl.toString(), { method: 'GET' });
+      if (picResp.ok) {
+        const picJson = (await picResp.json()) as { data?: { url?: string; is_silhouette?: boolean } };
+        if (picJson.data?.url && !picJson.data.is_silhouette && picJson.data.url.startsWith('https://')) {
+          avatarUrl = picJson.data.url;
+        }
+      }
+    }
+
+    if (!fullName && !avatarUrl) return;
+
     const changed = await dataStore.enrichMessengerProfile(
       workspaceId,
       psid,
       fullName,
-      data.profile_pic
+      avatarUrl
     );
     if (changed) {
       io.emit('conversation:updated', { conversationId: `conv_fb_${psid}` });
@@ -247,20 +282,35 @@ async function syncFacebookPageMessenger(
   let convThreads: Array<{
     id: string;
     updated_time?: string;
-    participants?: { data?: Array<{ id?: string; name?: string; email?: string }> };
+    participants?: {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        email?: string;
+        picture?: { data?: { url?: string; is_silhouette?: boolean } };
+      }>;
+    };
     messages?: {
       data?: Array<{
         id?: string;
         message?: string;
         created_time?: string;
         from?: { id?: string; name?: string };
-        attachments?: { data?: Array<{ mime_type?: string; name?: string }> };
+        attachments?: {
+          data?: Array<{
+            id?: string;
+            mime_type?: string;
+            name?: string;
+            file_url?: string;
+            image_data?: { url?: string; preview_url?: string };
+          }>;
+        };
       }>;
     };
   }> = [];
 
   try {
-    const fetchThreads = async (withPlatformParam: boolean) => {
+    const fetchThreads = async (withPlatformParam: boolean, richFields = true) => {
       const convUrl = new URL(
         `https://graph.facebook.com/v21.0/${graphPageTarget}/conversations`
       );
@@ -269,7 +319,9 @@ async function syncFacebookPageMessenger(
       }
       convUrl.searchParams.set(
         'fields',
-        'id,updated_time,participants,messages.limit(25){id,message,created_time,from,attachments}'
+        richFields
+          ? 'id,updated_time,participants{id,name,email,picture},messages.limit(25){id,message,created_time,from,attachments{id,mime_type,name,image_data,file_url}}'
+          : 'id,updated_time,participants,messages.limit(25){id,message,created_time,from,attachments}'
       );
       convUrl.searchParams.set('limit', '25');
       convUrl.searchParams.set('access_token', pageToken);
@@ -281,9 +333,12 @@ async function syncFacebookPageMessenger(
       return { resp, json };
     };
 
-    let { resp, json } = await fetchThreads(true);
+    let { resp, json } = await fetchThreads(true, true);
     if (!resp.ok && json.error?.code === 100) {
-      ({ resp, json } = await fetchThreads(false));
+      ({ resp, json } = await fetchThreads(false, true));
+    }
+    if (!resp.ok && json.error?.code === 100) {
+      ({ resp, json } = await fetchThreads(false, false));
     }
 
     if (!resp.ok) {
@@ -318,6 +373,8 @@ async function syncFacebookPageMessenger(
   let syncedConversations = 0;
   let importedMessages = 0;
   const nowIso = new Date().toISOString();
+  const hasSyncedBefore = syncedWorkspacesOnce.has(workspaceId);
+  const recentThresholdMs = Date.now() - 10 * 60 * 1000;
 
   for (const thread of convThreads) {
     const messagesDesc = Array.isArray(thread.messages?.data) ? thread.messages.data : [];
@@ -331,14 +388,24 @@ async function syncFacebookPageMessenger(
       }
     }
 
-    const customerParticipant =
-      participants.find((p) => p.id && String(p.id) !== targetPageId) ||
-      messagesDesc.find((m) => m.from?.id && String(m.from.id) !== targetPageId)?.from;
+    const customerFromParticipants = participants.find(
+      (p) => p.id && String(p.id) !== targetPageId
+    );
+    const customerFromMessages = messagesDesc.find(
+      (m) => m.from?.id && String(m.from.id) !== targetPageId
+    )?.from;
+    const customerParticipant = customerFromParticipants || customerFromMessages;
 
     const psid = customerParticipant?.id ? String(customerParticipant.id) : '';
     if (!psid) continue;
 
     const customerName = customerParticipant?.name ? String(customerParticipant.name) : undefined;
+    const participantPic = customerFromParticipants?.picture?.data;
+    const customerAvatarUrl =
+      participantPic?.url && !participantPic.is_silhouette && participantPic.url.startsWith('https://')
+        ? participantPic.url
+        : undefined;
+
     const threadUpdatedIso = thread.updated_time
       ? new Date(thread.updated_time).toISOString()
       : nowIso;
@@ -347,7 +414,8 @@ async function syncFacebookPageMessenger(
       workspaceId,
       psid,
       threadUpdatedIso,
-      customerName
+      customerName,
+      customerAvatarUrl
     );
     const conv = await dataStore.upsertMessengerConversation(
       workspaceId,
@@ -371,6 +439,9 @@ async function syncFacebookPageMessenger(
       const isEcho = String(m.from?.id || '') === targetPageId;
       const createdAt = m.created_time ? new Date(m.created_time).toISOString() : threadUpdatedIso;
       const firstAtt = m.attachments?.data?.[0];
+      const attUrl = firstAtt?.image_data?.url || firstAtt?.image_data?.preview_url || firstAtt?.file_url;
+      const isImageAtt =
+        Boolean(firstAtt?.image_data?.url) || Boolean(firstAtt?.mime_type?.startsWith('image/'));
       const textContent =
         (typeof m.message === 'string' && m.message.trim()) ||
         (firstAtt ? `[Sent ${firstAtt.mime_type || 'file'} attachment]` : '[Messenger message]');
@@ -390,9 +461,10 @@ async function syncFacebookPageMessenger(
           createdAt,
           attachment: firstAtt
             ? {
-                name: firstAtt.name || 'facebook_attachment',
+                name: firstAtt.name || (isImageAtt ? 'facebook_image' : 'facebook_attachment'),
                 size: 'Meta CDN',
-                type: firstAtt.mime_type?.startsWith('image/') ? 'image' : 'pdf',
+                type: isImageAtt ? 'image' : 'pdf',
+                url: attUrl,
               }
             : undefined,
         },
@@ -402,12 +474,27 @@ async function syncFacebookPageMessenger(
         }
       );
       importedMessages += 1;
+
+      if (!isEcho) {
+        const msgTimeMs = new Date(createdAt).getTime();
+        if (hasSyncedBefore || (!Number.isNaN(msgTimeMs) && msgTimeMs >= recentThresholdMs)) {
+          io.emit('notification:new', {
+            id: `notif_${mid}`,
+            title: `New message from ${contact.name}`,
+            detail: textContent.slice(0, 120),
+            time: 'Just now',
+            conversationId: conv.id,
+            avatarUrl: contact.avatarUrl,
+          });
+        }
+      }
     }
 
-    if (!customerName && contact.name.startsWith('Messenger User ')) {
+    if (!contact.avatarUrl || (!customerName && contact.name.startsWith('Messenger User '))) {
       void enrichFacebookProfile(workspaceId, psid, pageToken, io);
     }
   }
+  syncedWorkspacesOnce.add(workspaceId);
 
   await dataStore.updateMessengerConfig(workspaceId, {
     pageId: targetPageId,
@@ -645,6 +732,10 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
                   name: `${String(attachmentType || 'file')}_attachment`,
                   size: 'Meta CDN',
                   type: attachmentType === 'image' ? ('image' as const) : ('pdf' as const),
+                  url:
+                    typeof firstAttachment?.payload?.url === 'string'
+                      ? firstAttachment.payload.url
+                      : undefined,
                 }
               : undefined,
           };
@@ -680,12 +771,13 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
           if (!isEcho) {
             io.emit('notification:new', {
               id: `notif_${mid}`,
-              title: `New Messenger message (${contact.name})`,
-              detail: textContent.slice(0, 90),
+              title: `New message from ${contact.name}`,
+              detail: textContent.slice(0, 120),
               time: 'Just now',
               conversationId: conv.id,
+              avatarUrl: contact.avatarUrl,
             });
-            if (pageToken && contact.name.startsWith('Messenger User ')) {
+            if (pageToken && (!contact.avatarUrl || contact.name.startsWith('Messenger User '))) {
               void enrichFacebookProfile(targetWorkspaceId, psid, pageToken, io);
             }
           }

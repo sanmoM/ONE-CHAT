@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { cn, getInitials } from '@/lib/utils';
+
+export type AvatarStatus = 'online' | 'away' | 'offline';
 
 interface AvatarProps {
   src?: string;
   name: string;
   size?: 'xs' | 'sm' | 'md' | 'lg';
+  status?: AvatarStatus;
   className?: string;
 }
 
@@ -15,11 +18,28 @@ const sizeMap = {
   lg: 'h-12 w-12 text-base',
 };
 
-export function Avatar({ src, name, size = 'md', className }: AvatarProps) {
+const dotSizeMap = {
+  xs: 'h-2 w-2 border-[1.5px]',
+  sm: 'h-2.5 w-2.5 border-2',
+  md: 'h-2.5 w-2.5 border-2',
+  lg: 'h-3 w-3 border-2',
+};
+
+const statusColorMap: Record<AvatarStatus, string> = {
+  online: 'bg-emerald-500',
+  away: 'bg-amber-400',
+  offline: 'bg-slate-400',
+};
+
+export function Avatar({ src, name, size = 'md', status, className }: AvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
-  if (src && !imgFailed) {
-    return (
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
+  const avatarEl =
+    src && !imgFailed ? (
       <img
         src={src}
         alt={name}
@@ -28,23 +48,39 @@ export function Avatar({ src, name, size = 'md', className }: AvatarProps) {
         className={cn(
           'rounded-full object-cover shrink-0 border border-slate-200/80 dark:border-slate-700/80',
           sizeMap[size],
-          className
+          !status && className
         )}
       />
+    ) : (
+      <div
+        aria-label={name}
+        className={cn(
+          'flex items-center justify-center rounded-full shrink-0 font-semibold bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700/80',
+          sizeMap[size],
+          !status && className
+        )}
+      >
+        {getInitials(name)}
+      </div>
     );
+
+  if (!status) {
+    return avatarEl;
   }
 
   return (
-    <div
-      aria-label={name}
-      className={cn(
-        'flex items-center justify-center rounded-full shrink-0 font-semibold bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700/80',
-        sizeMap[size],
-        className
-      )}
-    >
-      {getInitials(name)}
-    </div>
+    <span className={cn('relative inline-flex shrink-0', className)}>
+      {avatarEl}
+      <span
+        title={status === 'online' ? 'Online' : status === 'away' ? 'Away' : 'Offline'}
+        aria-label={status === 'online' ? 'Online' : status === 'away' ? 'Away' : 'Offline'}
+        className={cn(
+          'absolute -bottom-0.5 -right-0.5 rounded-full border-white dark:border-slate-900',
+          dotSizeMap[size],
+          statusColorMap[status]
+        )}
+      />
+    </span>
   );
 }
 

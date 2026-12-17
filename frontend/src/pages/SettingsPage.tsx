@@ -55,6 +55,8 @@ export function SettingsPage() {
     setSettingsTab,
     setActiveSection,
     activeWorkspaceId,
+    notificationPreferences,
+    setNotificationPreferences,
     pushToast,
   } = useAppStore();
 
@@ -103,12 +105,12 @@ export function SettingsPage() {
   const [totpCode, setTotpCode] = useState('');
   const [sessionToRevoke, setSessionToRevoke] = useState<ActiveSession | null>(null);
 
-  // Notifications
-  const [notifSound, setNotifSound] = useState(true);
-  const [notifDesktop, setNotifDesktop] = useState(true);
-  const [notifUnassigned, setNotifUnassigned] = useState(true);
-  const [notifSlaBreach, setNotifSlaBreach] = useState(true);
-  const [notifDigest, setNotifDigest] = useState(false);
+  // Notifications (backed by persisted store)
+  const notifSound = notificationPreferences.soundEnabled;
+  const notifDesktop = notificationPreferences.desktopPushEnabled;
+  const notifUnassigned = notificationPreferences.unassignedAlerts;
+  const notifSlaBreach = notificationPreferences.slaAlerts;
+  const notifDigest = notificationPreferences.dailyDigest;
 
   // Audit
   const [auditSearch, setAuditSearch] = useState('');
@@ -381,38 +383,62 @@ export function SettingsPage() {
               <span className="text-sm text-slate-700 dark:text-slate-300">
                 Inbound message chime
               </span>
-              <Switch checked={notifSound} onCheckedChange={setNotifSound} />
+              <Switch
+                checked={notifSound}
+                onCheckedChange={(v) => setNotificationPreferences({ soundEnabled: v })}
+              />
             </div>
             <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
               <span className="text-sm text-slate-700 dark:text-slate-300">
-                Browser push alerts for assigned chats
+                Browser push alerts for every user message
               </span>
-              <Switch checked={notifDesktop} onCheckedChange={setNotifDesktop} />
+              <Switch
+                checked={notifDesktop}
+                onCheckedChange={(v) => setNotificationPreferences({ desktopPushEnabled: v })}
+              />
             </div>
             <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
               <span className="text-sm text-slate-700 dark:text-slate-300">
                 Alert when unassigned queue exceeds 5 threads
               </span>
-              <Switch checked={notifUnassigned} onCheckedChange={setNotifUnassigned} />
+              <Switch
+                checked={notifUnassigned}
+                onCheckedChange={(v) => setNotificationPreferences({ unassignedAlerts: v })}
+              />
             </div>
             <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
               <span className="text-sm text-slate-700 dark:text-slate-300">
                 Real-time SLA breach warnings
               </span>
-              <Switch checked={notifSlaBreach} onCheckedChange={setNotifSlaBreach} />
+              <Switch
+                checked={notifSlaBreach}
+                onCheckedChange={(v) => setNotificationPreferences({ slaAlerts: v })}
+              />
             </div>
             <div className="flex items-center justify-between py-2">
               <span className="text-sm text-slate-700 dark:text-slate-300">
                 Daily SLA summary email digest
               </span>
-              <Switch checked={notifDigest} onCheckedChange={setNotifDigest} />
+              <Switch
+                checked={notifDigest}
+                onCheckedChange={(v) => setNotificationPreferences({ dailyDigest: v })}
+              />
             </div>
-            <Button
-              size="sm"
-              onClick={() => pushToast({ title: 'Notification preferences saved', variant: 'success' })}
-            >
-              Save Preferences
-            </Button>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button
+                size="sm"
+                onClick={async () => {
+                  if (notifDesktop && typeof window !== 'undefined' && 'Notification' in window) {
+                    if (window.Notification.permission === 'default') {
+                      await window.Notification.requestPermission().catch(() => {});
+                    }
+                  }
+                  pushToast({ title: 'Notification preferences saved', variant: 'success' });
+                }}
+              >
+                Save Preferences
+              </Button>
+            </div>
           </div>
         )}
 

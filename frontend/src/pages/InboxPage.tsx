@@ -40,7 +40,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { EmptyState } from '@/components/ui/status-indicator';
 import { CHANNEL_META, ChannelIcon } from '@/components/shared/ChannelMark';
-import { cn, formatRelativeTime, formatTime } from '@/lib/utils';
+import { cn, formatRelativeTime, formatTime, isUserActiveOnline } from '@/lib/utils';
 
 type InboxCategory =
   | 'all'
@@ -152,6 +152,14 @@ export function InboxPage() {
   }, [activeConversation?.id, activeConversation?.messages.length]);
 
   const activeContact = contacts.find((c) => c.id === activeConversation?.contactId);
+  const activeLastCustomerIso = useMemo(() => {
+    if (!activeConversation) return undefined;
+    const lastCustomerMsg = [...activeConversation.messages]
+      .reverse()
+      .find((m) => m.senderType === 'customer');
+    return lastCustomerMsg?.createdAt || activeContact?.lastSeenAt || activeConversation.lastMessageAt;
+  }, [activeConversation, activeContact?.lastSeenAt]);
+  const activeIsOnline = isUserActiveOnline(activeLastCustomerIso);
   const contactHistory = useMemo(
     () =>
       conversations.filter(
@@ -418,6 +426,12 @@ export function InboxPage() {
             filteredConversations.map((conv) => {
               const contact = contacts.find((c) => c.id === conv.contactId);
               const isSelected = activeConversation?.id === conv.id;
+              const lastCustomerMsg = [...conv.messages]
+                .reverse()
+                .find((m) => m.senderType === 'customer');
+              const isOnline = isUserActiveOnline(
+                lastCustomerMsg?.createdAt || contact?.lastSeenAt || conv.lastMessageAt
+              );
               return (
                 <div
                   key={conv.id}
@@ -438,6 +452,7 @@ export function InboxPage() {
                     src={contact?.avatarUrl}
                     name={contact?.name ?? 'Visitor'}
                     size="sm"
+                    status={isOnline ? 'online' : undefined}
                     className="mt-0.5"
                   />
                   <div className="flex-1 min-w-0">
@@ -446,7 +461,14 @@ export function InboxPage() {
                         {contact?.name ?? 'Unknown Contact'}
                       </span>
                       <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                        {formatRelativeTime(conv.lastMessageAt)}
+                        {isOnline ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            Online
+                          </span>
+                        ) : (
+                          formatRelativeTime(conv.lastMessageAt)
+                        )}
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -502,12 +524,19 @@ export function InboxPage() {
                   src={activeContact?.avatarUrl}
                   name={activeContact?.name ?? 'Customer'}
                   size="sm"
+                  status={activeIsOnline ? 'online' : undefined}
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {activeContact?.name}
                     </h3>
+                    {activeIsOnline && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400 shrink-0">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        Online
+                      </span>
+                    )}
                     <span className="text-xs text-slate-400" aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 shrink-0">
                       <ChannelIcon channel={activeConversation.channel} className="h-3.5 w-3.5" />
@@ -516,6 +545,9 @@ export function InboxPage() {
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     {activeConversation.subject}
+                    {!activeIsOnline && activeLastCustomerIso
+                      ? ` · Last active ${formatRelativeTime(activeLastCustomerIso)}`
+                      : ''}
                   </p>
                 </div>
               </div>
@@ -677,6 +709,9 @@ export function InboxPage() {
               {activeConversation.messages.map((msg) => {
                 const isAgent = msg.senderType === 'agent';
                 const showTranslated = showTranslation[msg.id];
+                const resolvedAvatar = !isAgent
+                  ? msg.senderAvatar || activeContact?.avatarUrl
+                  : msg.senderAvatar;
                 return (
                   <div
                     key={msg.id}
@@ -685,7 +720,13 @@ export function InboxPage() {
                       isAgent ? 'ml-auto flex-row-reverse' : 'mr-auto'
                     )}
                   >
-                    <Avatar src={msg.senderAvatar} name={msg.senderName} size="xs" className="mt-1" />
+                    <Avatar
+                      src={resolvedAvatar}
+                      name={msg.senderName}
+                      size="xs"
+                      status={!isAgent && activeIsOnline ? 'online' : undefined}
+                      className="mt-1"
+                    />
                     <div className={cn('space-y-1', isAgent ? 'items-end flex flex-col' : '')}>
                       <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-medium text-slate-700 dark:text-slate-300">
@@ -716,13 +757,27 @@ export function InboxPage() {
                         {msg.content && (
                           <p>{showTranslated && msg.translatedText ? msg.translatedText : msg.content}</p>
                         )}
-                        {msg.attachment && (
+                        {msg.attachment && msg.attachment.type === 'image' && msg.attachment.url ? (
+                          <a
+                            href={msg.attachment.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-2 block"
+                          >
+                            <img
+                              src={msg.attachment.url}
+                              alt={msg.attachment.name}
+                              referrerPolicy="no-referrer"
+                              className="max-h-60 rounded-lg object-cover border border-black/10 dark:border-white/10"
+                            />
+                          </a>
+                        ) : msg.attachment ? (
                           <div className="mt-2 flex items-center gap-2 rounded-lg bg-black/10 dark:bg-white/10 px-2.5 py-1.5 text-xs">
                             <Paperclip className="h-3.5 w-3.5 shrink-0" />
                             <span className="font-medium truncate">{msg.attachment.name}</span>
                             <span className="opacity-75 tabular-nums">{msg.attachment.size}</span>
                           </div>
-                        )}
+                        ) : null}
                       </div>
 
                       {/* Message Delivery Status & Translation Toggle */}
@@ -920,7 +975,12 @@ export function InboxPage() {
             <aside className="hidden xl:flex w-[300px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-col overflow-y-auto">
               <div className="p-5 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-3">
-                  <Avatar src={activeContact.avatarUrl} name={activeContact.name} size="md" />
+                  <Avatar
+                    src={activeContact.avatarUrl}
+                    name={activeContact.name}
+                    size="md"
+                    status={activeIsOnline ? 'online' : undefined}
+                  />
                   <div className="min-w-0">
                     <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {activeContact.name}
@@ -928,6 +988,16 @@ export function InboxPage() {
                     <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                       {activeContact.company ?? activeContact.location}
                     </p>
+                    {activeIsOnline ? (
+                      <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        Active now · Online
+                      </p>
+                    ) : activeLastCustomerIso ? (
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        Last seen {formatRelativeTime(activeLastCustomerIso)}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
 

@@ -32,7 +32,7 @@ import { Input, Select, Textarea } from '@/components/ui/input';
 import { EmptyState, StatusIndicator } from '@/components/ui/status-indicator';
 import { SegmentedControl, UnderlineTabs } from '@/components/ui/tabs';
 import { ChannelIcon } from '@/components/shared/ChannelMark';
-import { formatRelativeTime } from '@/lib/utils';
+import { formatRelativeTime, isUserActiveOnline } from '@/lib/utils';
 
 const contactSchema = z.object({
   name: z.string().min(2, 'Contact name is required'),
@@ -161,18 +161,26 @@ export function ContactsPage() {
     {
       key: 'customer',
       header: 'Customer',
-      render: (contact) => (
-        <div className="flex items-center gap-3">
-          <Avatar src={contact.avatarUrl} name={contact.name} size="sm" />
-          <div className="min-w-0">
-            <p className="font-medium text-slate-900 dark:text-slate-100 truncate">{contact.name}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              {contact.email}
-              {contact.company ? ` · ${contact.company}` : ''}
-            </p>
+      render: (contact) => {
+        const isOnline = isUserActiveOnline(contact.lastSeenAt);
+        return (
+          <div className="flex items-center gap-3">
+            <Avatar
+              src={contact.avatarUrl}
+              name={contact.name}
+              size="sm"
+              status={isOnline ? 'online' : undefined}
+            />
+            <div className="min-w-0">
+              <p className="font-medium text-slate-900 dark:text-slate-100 truncate">{contact.name}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {contact.email}
+                {contact.company ? ` · ${contact.company}` : ''}
+              </p>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'identities',
@@ -238,11 +246,17 @@ export function ContactsPage() {
       key: 'lastActive',
       header: 'Last Active',
       align: 'right',
-      render: (contact) => (
-        <span className="text-xs text-slate-500 tabular-nums">
-          {formatRelativeTime(contact.lastSeenAt)}
-        </span>
-      ),
+      render: (contact) =>
+        isUserActiveOnline(contact.lastSeenAt) ? (
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            Online
+          </span>
+        ) : (
+          <span className="text-xs text-slate-500 tabular-nums">
+            {formatRelativeTime(contact.lastSeenAt)}
+          </span>
+        ),
     },
   ];
 
@@ -366,14 +380,25 @@ export function ContactsPage() {
         {activeContact && profileDraft && (
           <div className="space-y-5">
             <div className="flex items-center gap-3.5">
-              <Avatar src={activeContact.avatarUrl} name={activeContact.name} size="lg" />
+              <Avatar
+                src={activeContact.avatarUrl}
+                name={activeContact.name}
+                size="lg"
+                status={isUserActiveOnline(activeContact.lastSeenAt) ? 'online' : undefined}
+              />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {activeContact.name}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {activeContact.identities.length} linked channel identities · Last seen{' '}
-                  {formatRelativeTime(activeContact.lastSeenAt)}
+                  {activeContact.identities.length} linked channel identities ·{' '}
+                  {isUserActiveOnline(activeContact.lastSeenAt) ? (
+                    <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                      Online now
+                    </span>
+                  ) : (
+                    `Last seen ${formatRelativeTime(activeContact.lastSeenAt)}`
+                  )}
                 </p>
               </div>
             </div>

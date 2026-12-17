@@ -33,7 +33,25 @@ export interface ToastItem {
   title: string;
   description?: string;
   variant?: 'default' | 'success' | 'error';
+  conversationId?: string;
+  avatarUrl?: string;
 }
+
+export interface NotificationPreferences {
+  soundEnabled: boolean;
+  desktopPushEnabled: boolean;
+  unassignedAlerts: boolean;
+  slaAlerts: boolean;
+  dailyDigest: boolean;
+}
+
+const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
+  soundEnabled: true,
+  desktopPushEnabled: true,
+  unassignedAlerts: true,
+  slaAlerts: true,
+  dailyDigest: false,
+};
 
 export type SettingsTabType =
   | 'profile'
@@ -94,8 +112,12 @@ interface AppState {
   setCommandPaletteOpen: (open: boolean) => void;
 
   notifications: AppNotification[];
+  addNotification: (notification: AppNotification) => void;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
+
+  notificationPreferences: NotificationPreferences;
+  setNotificationPreferences: (patch: Partial<NotificationPreferences>) => void;
 
   widgetConfig: ChatWidgetConfig;
   setWidgetConfig: (config: ChatWidgetConfig) => void;
@@ -200,6 +222,15 @@ export const useAppStore = create<AppState>()(
       setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
 
       notifications: [],
+      addNotification: (notification) =>
+        set((state) => {
+          if (state.notifications.some((n) => n.id === notification.id)) {
+            return state;
+          }
+          return {
+            notifications: [notification, ...state.notifications].slice(0, 50),
+          };
+        }),
       markNotificationRead: (id) =>
         set((state) => ({
           notifications: state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
@@ -207,6 +238,12 @@ export const useAppStore = create<AppState>()(
       markAllNotificationsRead: () =>
         set((state) => ({
           notifications: state.notifications.map((n) => ({ ...n, read: true })),
+        })),
+
+      notificationPreferences: DEFAULT_NOTIFICATION_PREFS,
+      setNotificationPreferences: (patch) =>
+        set((state) => ({
+          notificationPreferences: { ...state.notificationPreferences, ...patch },
         })),
 
       widgetConfig: DEFAULT_WIDGET_CONFIG,
@@ -218,7 +255,7 @@ export const useAppStore = create<AppState>()(
         set((state) => ({ toasts: [...state.toasts, { ...toast, id }] }));
         setTimeout(() => {
           set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
-        }, 3800);
+        }, 4500);
       },
       dismissToast: (id) =>
         set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
@@ -230,12 +267,17 @@ export const useAppStore = create<AppState>()(
         activeWorkspaceId: state.activeWorkspaceId,
         sidebarCollapsed: state.sidebarCollapsed,
         widgetConfig: state.widgetConfig,
+        notificationPreferences: state.notificationPreferences,
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState as Partial<AppState>) ?? {};
         return {
           ...currentState,
           ...persisted,
+          notificationPreferences: {
+            ...DEFAULT_NOTIFICATION_PREFS,
+            ...(persisted.notificationPreferences ?? {}),
+          },
           widgetConfig: {
             ...DEFAULT_WIDGET_CONFIG,
             ...(persisted.widgetConfig ?? {}),

@@ -164,6 +164,7 @@ const MessageSubSchema = new Schema(
       name: { type: String },
       size: { type: String },
       type: { type: String, enum: ['image', 'pdf', 'order'] },
+      url: { type: String },
     },
     translatedText: { type: String },
   },
