@@ -10,6 +10,7 @@ import {
   ngrokApi,
   settingsApi,
   teamApi,
+  telegramApi,
   workspaceApi,
 } from '@/services/apiClient';
 import {
@@ -28,6 +29,7 @@ export const queryKeys = {
   conversations: ['conversations'] as const,
   channels: ['channels'] as const,
   messengerState: ['messenger-state'] as const,
+  telegramState: ['telegram-state'] as const,
   ngrokStatus: ['ngrok-status'] as const,
   contacts: ['contacts'] as const,
   agents: ['agents'] as const,
@@ -71,6 +73,7 @@ export function useSendMessageMutation() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.conversations });
       qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
     },
   });
 }
@@ -180,6 +183,82 @@ export function useSyncMessengerMessagesMutation() {
       qc.invalidateQueries({ queryKey: queryKeys.channels });
       qc.invalidateQueries({ queryKey: queryKeys.dashboard });
     },
+  });
+}
+
+export function useTelegramStateQuery() {
+  return useQuery({
+    queryKey: queryKeys.telegramState,
+    queryFn: telegramApi.getState,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useSaveTelegramConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: telegramApi.saveConfig,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+    },
+  });
+}
+
+export function useTestTelegramBotMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: telegramApi.testBot,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+    },
+  });
+}
+
+export function useSyncTelegramMessagesMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: telegramApi.syncMessages,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
+      qc.invalidateQueries({ queryKey: queryKeys.contacts });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+      qc.invalidateQueries({ queryKey: queryKeys.dashboard });
+    },
+  });
+}
+
+export function useSetTelegramWebhookMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: telegramApi.setWebhook,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+    },
+  });
+}
+
+export function useEnableTelegramPollingMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: telegramApi.enablePolling,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
+      qc.invalidateQueries({ queryKey: queryKeys.contacts });
+    },
+  });
+}
+
+export function useClearTelegramEventsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: telegramApi.clearEvents,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.telegramState }),
   });
 }
 
@@ -351,6 +430,36 @@ export function useDeleteKnowledgeMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: aiApi.deleteKnowledge,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ai }),
+  });
+}
+
+export function useAiReplyMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.replyConversation,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.ai });
+      qc.invalidateQueries({ queryKey: queryKeys.dashboard });
+    },
+  });
+}
+
+export function useAiSuggestionsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.suggestReplies,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ai }),
+  });
+}
+
+export function useAiSandboxMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.runSandbox,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ai }),
   });
 }

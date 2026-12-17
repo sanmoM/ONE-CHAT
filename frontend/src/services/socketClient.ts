@@ -11,6 +11,8 @@ export interface ServerToClientEvents {
   'agent:availability': (payload: { agentId: string; availability: string }) => void;
   'workflow:executed': (payload: { workflowId: string }) => void;
   'messenger:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
+  'telegram:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
+  'ai:updated': (payload: { enabled?: boolean; kind?: string }) => void;
   'ngrok:status': (payload: { active: boolean; url: string | null }) => void;
   'notification:new': (payload: {
     id: string;
@@ -80,17 +82,27 @@ export function connectWorkspaceSocket(
     queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
     queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
     queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
+    queryClient.invalidateQueries({ queryKey: queryKeys.telegramState });
     queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+    queryClient.invalidateQueries({ queryKey: queryKeys.ai });
   };
 
   const handleConversationUpdated = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
     queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
     queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
+    queryClient.invalidateQueries({ queryKey: queryKeys.telegramState });
   };
 
   const handleMessengerWebhook = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
+    queryClient.invalidateQueries({ queryKey: queryKeys.channels });
+    queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
+  };
+
+  const handleTelegramWebhook = () => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.telegramState });
     queryClient.invalidateQueries({ queryKey: queryKeys.channels });
     queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
     queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
@@ -122,10 +134,16 @@ export function connectWorkspaceSocket(
     triggerIncomingMessagePush(payload);
   };
 
+  const handleAiUpdated = () => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.ai });
+  };
+
   socket.on('connect', handleConnect);
   socket.on('message:created', handleMessageCreated);
   socket.on('conversation:updated', handleConversationUpdated);
   socket.on('messenger:webhook', handleMessengerWebhook);
+  socket.on('telegram:webhook', handleTelegramWebhook);
+  socket.on('ai:updated', handleAiUpdated);
   socket.on('ngrok:status', handleNgrokStatus);
   socket.on('agent:availability', handleAgentAvailability);
   socket.on('workflow:executed', handleWorkflowExecuted);
@@ -140,6 +158,8 @@ export function connectWorkspaceSocket(
     socket.off('message:created', handleMessageCreated);
     socket.off('conversation:updated', handleConversationUpdated);
     socket.off('messenger:webhook', handleMessengerWebhook);
+    socket.off('telegram:webhook', handleTelegramWebhook);
+    socket.off('ai:updated', handleAiUpdated);
     socket.off('ngrok:status', handleNgrokStatus);
     socket.off('agent:availability', handleAgentAvailability);
     socket.off('workflow:executed', handleWorkflowExecuted);

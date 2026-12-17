@@ -6,7 +6,7 @@ import express from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { connectMongoDB, getMongoStatus } from './db';
 import { isAllowedOrigin, verifyBearerSession } from './middleware/auth';
-import aiRouter from './routes/ai';
+import { createAiRouter } from './routes/ai';
 import authRouter from './routes/auth';
 import { createAutomationsRouter } from './routes/automations';
 import billingRouter from './routes/billing';
@@ -17,6 +17,7 @@ import { registerMessengerRoutes } from './routes/messenger';
 import { createNgrokRouter } from './routes/ngrok';
 import settingsRouter from './routes/settings';
 import { createTeamRouter } from './routes/team';
+import { registerTelegramRoutes } from './routes/telegram';
 import workspacesRouter from './routes/workspaces';
 import { getNgrokStatus, initNgrokFromEnv, stopNgrokTunnel } from './services/ngrokTunnel';
 
@@ -113,7 +114,7 @@ async function startServer() {
   app.use('/api/v1/inbox', createInboxRouter(io));
   app.use('/api/v1/contacts', contactsRouter);
   app.use('/api/v1', createTeamRouter(io));
-  app.use('/api/v1/ai', aiRouter);
+  app.use('/api/v1/ai', createAiRouter(io));
   app.use('/api/v1/automations', createAutomationsRouter(io));
   app.use('/api/v1/billing', billingRouter);
   app.use('/api/v1/settings', settingsRouter);
@@ -121,6 +122,9 @@ async function startServer() {
 
   // Official Facebook Messenger Webhooks & Management API
   registerMessengerRoutes(app, io, PORT);
+
+  // Official Telegram Bot API Polling, Webhooks & Management API
+  registerTelegramRoutes(app, io);
 
   app.use((_req, res) => {
     res.status(404).json({ message: 'API endpoint not found' });

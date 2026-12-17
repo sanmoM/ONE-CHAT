@@ -18,6 +18,8 @@ import {
   SessionModel,
   SubscriptionModel,
   TeamModel,
+  TelegramConfigModel,
+  TelegramWebhookLogModel,
   UserModel,
   WebhookConfigModel,
   WidgetConfigModel,
@@ -46,6 +48,7 @@ import type {
   PaymentTransaction,
   SubscriptionState,
   Team,
+  TelegramWebhookLogEntry,
   WebhookEndpointConfig,
   Workspace,
 } from '../types';
@@ -151,6 +154,24 @@ export interface StoredMessengerConfig {
   seenMessageIds: string[];
 }
 
+export interface StoredTelegramConfig {
+  workspaceId: string;
+  botToken: string;
+  botUsername: string;
+  botDisplayName: string;
+  botId: string;
+  webhookSecret: string;
+  autoAssignTeam: string;
+  mode: 'polling' | 'webhook';
+  webhookUrl: string;
+  lastUpdateId: number;
+  verifiedAt: string | null;
+  lastEventAt: string | null;
+  inboundToday: number;
+  disconnected: boolean;
+  seenMessageIds: string[];
+}
+
 function stripMongoMeta<T extends Record<string, any>>(doc: T | null): Omit<T, '_id' | '__v'> | null {
   if (!doc) return null;
   const { _id, __v, createdAt, updatedAt, ...rest } = doc as Record<string, any>;
@@ -190,6 +211,8 @@ const mem = {
   widgetConfigs: new Map<string, ChatWidgetConfig>(),
   messengerConfigs: new Map<string, StoredMessengerConfig>(),
   messengerLogs: [] as Array<MessengerWebhookLogEntry & { workspaceId: string }>,
+  telegramConfigs: new Map<string, StoredTelegramConfig>(),
+  telegramLogs: [] as Array<TelegramWebhookLogEntry & { workspaceId: string }>,
 };
 
 function defaultMessengerConfig(workspaceId: string): StoredMessengerConfig {
@@ -203,6 +226,29 @@ function defaultMessengerConfig(workspaceId: string): StoredMessengerConfig {
     pageName: '',
     metaAppId: '',
     autoAssignTeam: 'Customer Operations',
+    verifiedAt: null,
+    lastEventAt: null,
+    inboundToday: 0,
+    disconnected: false,
+    seenMessageIds: [],
+  };
+}
+
+function defaultTelegramConfig(workspaceId: string): StoredTelegramConfig {
+  const rawUsername = process.env.TELEGRAM_BOT_USERNAME?.trim() || '';
+  const cleanUsername = rawUsername ? (rawUsername.startsWith('@') ? rawUsername : `@${rawUsername}`) : '';
+  return {
+    workspaceId,
+    botToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || '',
+    botUsername: cleanUsername,
+    botDisplayName: '',
+    botId: '',
+    webhookSecret:
+      process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || crypto.randomBytes(16).toString('hex'),
+    autoAssignTeam: 'Customer Operations',
+    mode: 'polling',
+    webhookUrl: '',
+    lastUpdateId: 0,
     verifiedAt: null,
     lastEventAt: null,
     inboundToday: 0,
@@ -531,7 +577,7 @@ export const dataStore = {
     if (isMongoConnected()) {
       const docs = await ChannelModel.find({
         workspaceId,
-        type: { $ne: 'facebook' },
+        type: { $nin: ['facebook', 'telegram'] },
       })
         .sort({ createdAt: -1 })
         .lean<Record<string, any>[]>();
@@ -542,7 +588,7 @@ export const dataStore = {
     }
     return structuredClone(
       mem.channels
-        .filter((c) => c.workspaceId === workspaceId && c.type !== 'facebook')
+        .filter((c) => c.workspaceId === workspaceId && c.type !== 'facebook' && c.type !== 'telegram')
         .map(({ workspaceId: _w, ...c }) => {
           void _w;
           return c;
@@ -863,7 +909,7 @@ export const dataStore = {
     return structuredClone(
       mem.conversations
         .filter((c) => c.workspaceId === workspaceId && c.channel !== 'facebook')
-        .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt))
+        .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime())
         .map(({ workspaceId: _w, psid: _p, ...c }) => {
           void _w;
           void _p;
@@ -897,7 +943,7 @@ export const dataStore = {
         isInternalNote: payload.isInternalNote,
         deliveryStatus: payload.isInternalNote
           ? undefined
-          : payload.senderType === 'agent'
+          : payload.senderType === 'agent' || payload.senderType === 'ai'
           ? ('delivered' as const)
           : undefined,
         attachment: payload.attachment,
@@ -936,7 +982,7 @@ export const dataStore = {
       isInternalNote: payload.isInternalNote,
       deliveryStatus: payload.isInternalNote
         ? undefined
-        : payload.senderType === 'agent'
+        : payload.senderType === 'agent' || payload.senderType === 'ai'
         ? ('delivered' as const)
         : undefined,
       attachment: payload.attachment,
@@ -1350,6 +1396,52 @@ export const dataStore = {
     mem.aiKnowledge = mem.aiKnowledge.filter(
       (k) => !(k.id === id && k.workspaceId === workspaceId)
     );
+  },
+
+  async recordAiUsage(
+    workspaceId: string,
+    opts: { isAutoReply?: boolean; kind?: 'reply' | 'summary' | 'suggestion' } = {}
+  ): Promise<void> {
+    await ensureWorkspaceDefaults(workspaceId);
+    const today = new Date().toISOString().slice(0, 10);
+    const kind = opts.kind || 'reply';
+    const creditsDelta = 1;
+    const repliesDelta = kind === 'reply' || kind === 'suggestion' ? 1 : 0;
+    const summariesDelta = kind === 'summary' ? 1 : 0;
+    const autoDelta = opts.isAutoReply ? 1 : 0;
+
+    if (isMongoConnected()) {
+      const doc = await AiUsageModel.findOne({ workspaceId });
+      if (!doc) return;
+      doc.creditsUsed = (doc.creditsUsed || 0) + creditsDelta;
+      doc.repliesGenerated = (doc.repliesGenerated || 0) + repliesDelta;
+      doc.summariesGenerated = (doc.summariesGenerated || 0) + summariesDelta;
+      const daily = Array.isArray(doc.dailyCredits) ? doc.dailyCredits : [];
+      const existing = daily.find((d: { date?: string }) => d.date === today);
+      if (existing) {
+        existing.credits = (existing.credits || 0) + creditsDelta;
+        existing.autoReplies = (existing.autoReplies || 0) + autoDelta;
+      } else {
+        daily.push({ date: today, credits: creditsDelta, autoReplies: autoDelta });
+        doc.dailyCredits = daily.slice(-14) as any;
+      }
+      await doc.save();
+      return;
+    }
+
+    const usage = mem.aiUsage.get(workspaceId) ?? structuredClone(DEFAULT_AI_USAGE);
+    usage.creditsUsed += creditsDelta;
+    usage.repliesGenerated += repliesDelta;
+    usage.summariesGenerated += summariesDelta;
+    const existing = usage.dailyCredits.find((d) => d.date === today);
+    if (existing) {
+      existing.credits += creditsDelta;
+      existing.autoReplies += autoDelta;
+    } else {
+      usage.dailyCredits.push({ date: today, credits: creditsDelta, autoReplies: autoDelta });
+      usage.dailyCredits = usage.dailyCredits.slice(-14);
+    }
+    mem.aiUsage.set(workspaceId, usage);
   },
 
   // ---------------- AUTOMATIONS ----------------
@@ -2265,5 +2357,562 @@ export const dataStore = {
       }
     }
     return changed;
+  },
+
+  // ---------------- TELEGRAM BOT API (PERSISTED IN MONGODB) ----------------
+  async listTelegramWorkspaceIds(): Promise<string[]> {
+    const ids = new Set<string>();
+    if (isMongoConnected()) {
+      const cfgs = await TelegramConfigModel.find({}).select('workspaceId').lean<Array<{ workspaceId?: string }>>();
+      for (const c of cfgs) {
+        if (c.workspaceId) ids.add(String(c.workspaceId));
+      }
+      const workspaces = await WorkspaceModel.find({}).select('id').lean<Array<{ id?: string }>>();
+      for (const w of workspaces) {
+        if (w.id) ids.add(String(w.id));
+      }
+      return [...ids];
+    }
+    for (const wsId of mem.telegramConfigs.keys()) {
+      ids.add(wsId);
+    }
+    for (const w of mem.workspaces) {
+      ids.add(w.id);
+    }
+    return [...ids];
+  },
+
+  async resolveTelegramWorkspaceId(secretToken?: string): Promise<string> {
+    if (isMongoConnected()) {
+      if (secretToken) {
+        const bySecret = await TelegramConfigModel.findOne({ webhookSecret: secretToken }).lean<
+          Record<string, any>
+        >();
+        if (bySecret?.workspaceId) return String(bySecret.workspaceId);
+      }
+      const anyCfg = await TelegramConfigModel.findOne({}).lean<Record<string, any>>();
+      if (anyCfg?.workspaceId) return String(anyCfg.workspaceId);
+      const anyWs = await WorkspaceModel.findOne({}).lean<Record<string, any>>();
+      if (anyWs?.id) return String(anyWs.id);
+      return 'default';
+    }
+    if (secretToken) {
+      for (const [wsId, cfg] of mem.telegramConfigs.entries()) {
+        if (cfg.webhookSecret === secretToken) return wsId;
+      }
+    }
+    const firstCfg = mem.telegramConfigs.keys().next().value;
+    if (firstCfg) return firstCfg;
+    if (mem.workspaces[0]?.id) return mem.workspaces[0].id;
+    return 'default';
+  },
+
+  async getTelegramConfig(workspaceId: string): Promise<StoredTelegramConfig> {
+    const resolvedWs = workspaceId || (await this.resolveTelegramWorkspaceId());
+    if (isMongoConnected()) {
+      let doc = await TelegramConfigModel.findOne({ workspaceId: resolvedWs }).lean<Record<string, any>>();
+      if (!doc) {
+        const init = defaultTelegramConfig(resolvedWs);
+        await TelegramConfigModel.create(init);
+        doc = init;
+      }
+      return stripMongoMeta(doc) as StoredTelegramConfig;
+    }
+    if (!mem.telegramConfigs.has(resolvedWs)) {
+      mem.telegramConfigs.set(resolvedWs, defaultTelegramConfig(resolvedWs));
+    }
+    return structuredClone(mem.telegramConfigs.get(resolvedWs)!);
+  },
+
+  async updateTelegramConfig(
+    workspaceId: string,
+    patch: Partial<StoredTelegramConfig>
+  ): Promise<StoredTelegramConfig> {
+    await this.getTelegramConfig(workspaceId);
+    if (isMongoConnected()) {
+      const doc = await TelegramConfigModel.findOneAndUpdate(
+        { workspaceId },
+        { $set: patch },
+        { new: true }
+      ).lean<Record<string, any>>();
+      return stripMongoMeta(doc!) as StoredTelegramConfig;
+    }
+    const cur = mem.telegramConfigs.get(workspaceId)!;
+    const next = { ...cur, ...patch };
+    mem.telegramConfigs.set(workspaceId, next);
+    return structuredClone(next);
+  },
+
+  async hasSeenTelegramMessage(workspaceId: string, mid: string): Promise<boolean> {
+    const cfg = await this.getTelegramConfig(workspaceId);
+    return cfg.seenMessageIds.includes(mid);
+  },
+
+  async markTelegramMessageSeen(workspaceId: string, mid: string): Promise<void> {
+    if (isMongoConnected()) {
+      await TelegramConfigModel.updateOne(
+        { workspaceId },
+        { $addToSet: { seenMessageIds: mid } }
+      );
+      return;
+    }
+    const cfg = await this.getTelegramConfig(workspaceId);
+    if (!cfg.seenMessageIds.includes(mid)) {
+      cfg.seenMessageIds.push(mid);
+      mem.telegramConfigs.set(workspaceId, cfg);
+    }
+  },
+
+  async pushTelegramWebhookLog(
+    workspaceId: string,
+    entry: TelegramWebhookLogEntry
+  ): Promise<void> {
+    if (isMongoConnected()) {
+      await TelegramWebhookLogModel.create({ ...entry, workspaceId });
+      await TelegramConfigModel.updateOne(
+        { workspaceId },
+        { $set: { lastEventAt: entry.timestamp } }
+      );
+      return;
+    }
+    mem.telegramLogs.unshift({ ...entry, workspaceId });
+    if (mem.telegramLogs.length > 50) mem.telegramLogs.length = 50;
+    const cfg = await this.getTelegramConfig(workspaceId);
+    cfg.lastEventAt = entry.timestamp;
+    mem.telegramConfigs.set(workspaceId, cfg);
+  },
+
+  async listTelegramWebhookLogs(workspaceId: string): Promise<TelegramWebhookLogEntry[]> {
+    if (isMongoConnected()) {
+      const docs = await TelegramWebhookLogModel.find({ workspaceId })
+        .sort({ timestamp: -1 })
+        .limit(50)
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(({ workspaceId: _w, ...e }) => {
+        void _w;
+        return e as TelegramWebhookLogEntry;
+      });
+    }
+    return structuredClone(
+      mem.telegramLogs
+        .filter((e) => e.workspaceId === workspaceId)
+        .map(({ workspaceId: _w, ...e }) => {
+          void _w;
+          return e;
+        })
+    );
+  },
+
+  async clearTelegramWebhookLogs(workspaceId: string): Promise<void> {
+    if (isMongoConnected()) {
+      await TelegramWebhookLogModel.deleteMany({ workspaceId });
+      return;
+    }
+    mem.telegramLogs = mem.telegramLogs.filter((e) => e.workspaceId !== workspaceId);
+  },
+
+  async upsertTelegramContact(
+    workspaceId: string,
+    chatId: string,
+    timestampIso: string,
+    info: {
+      firstName?: string;
+      lastName?: string;
+      username?: string;
+      avatarUrl?: string;
+    }
+  ): Promise<Contact> {
+    const contactId = `ct_tg_${chatId}`;
+    const fullName = [info.firstName, info.lastName].filter(Boolean).join(' ').trim();
+    const cleanHandle = info.username
+      ? info.username.startsWith('@')
+        ? info.username
+        : `@${info.username}`
+      : `TG ${chatId}`;
+    const displayName = fullName || cleanHandle || `Telegram User ${chatId.slice(-6)}`;
+    const cleanAvatar =
+      info.avatarUrl &&
+      (info.avatarUrl.startsWith('https://') || info.avatarUrl.startsWith('/api/telegram/media/'))
+        ? info.avatarUrl
+        : undefined;
+
+    if (isMongoConnected()) {
+      const existing = await ContactModel.findOne({ id: contactId, workspaceId });
+      if (existing) {
+        let dirty = false;
+        if (!existing.lastSeenAt || timestampIso > existing.lastSeenAt) {
+          existing.lastSeenAt = timestampIso;
+          dirty = true;
+        }
+        if (fullName && existing.name !== fullName) {
+          existing.name = fullName;
+          dirty = true;
+        }
+        if (info.username) {
+          existing.identities = [{ channel: 'telegram', handle: cleanHandle, verified: true }] as any;
+          dirty = true;
+        }
+        if (cleanAvatar && existing.avatarUrl !== cleanAvatar) {
+          existing.avatarUrl = cleanAvatar;
+          dirty = true;
+        }
+        if (dirty) {
+          await existing.save();
+        }
+        const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(existing.toObject()) as any;
+        void _w;
+        void _p;
+        return rest as Contact;
+      }
+
+      const created = {
+        id: contactId,
+        workspaceId,
+        psid: chatId,
+        name: displayName,
+        email: '',
+        phone: '',
+        location: 'Telegram',
+        lifecycleStage: 'Lead' as const,
+        avatarUrl: cleanAvatar,
+        tags: ['Telegram'],
+        customFields: [
+          { id: `cf_tg_chat_${chatId}`, key: 'Telegram Chat ID', value: chatId },
+          ...(info.username
+            ? [{ id: `cf_tg_user_${chatId}`, key: 'Telegram Username', value: cleanHandle }]
+            : []),
+        ],
+        identities: [
+          {
+            channel: 'telegram' as const,
+            handle: cleanHandle,
+            verified: true,
+          },
+        ],
+        notes: [],
+        totalConversations: 1,
+        lifetimeValue: 0,
+        lastSeenAt: timestampIso,
+      };
+      const doc = await ContactModel.create(created);
+      const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(doc.toObject()) as any;
+      void _w;
+      void _p;
+      return rest as Contact;
+    }
+
+    const existing = mem.contacts.find((c) => c.id === contactId && c.workspaceId === workspaceId);
+    if (existing) {
+      if (!existing.lastSeenAt || timestampIso > existing.lastSeenAt) {
+        existing.lastSeenAt = timestampIso;
+      }
+      if (fullName) {
+        existing.name = fullName;
+      }
+      if (info.username) {
+        existing.identities = [{ channel: 'telegram', handle: cleanHandle, verified: true }];
+      }
+      if (cleanAvatar && existing.avatarUrl !== cleanAvatar) {
+        existing.avatarUrl = cleanAvatar;
+      }
+      const { workspaceId: _w, psid: _p, ...rest } = existing;
+      void _w;
+      void _p;
+      return structuredClone(rest);
+    }
+
+    const created: Contact & { workspaceId: string; psid: string } = {
+      id: contactId,
+      workspaceId,
+      psid: chatId,
+      name: displayName,
+      email: '',
+      phone: '',
+      location: 'Telegram',
+      lifecycleStage: 'Lead',
+      avatarUrl: cleanAvatar,
+      tags: ['Telegram'],
+      customFields: [
+        { id: `cf_tg_chat_${chatId}`, key: 'Telegram Chat ID', value: chatId },
+        ...(info.username
+          ? [{ id: `cf_tg_user_${chatId}`, key: 'Telegram Username', value: cleanHandle }]
+          : []),
+      ],
+      identities: [
+        {
+          channel: 'telegram',
+          handle: cleanHandle,
+          verified: true,
+        },
+      ],
+      notes: [],
+      totalConversations: 1,
+      lifetimeValue: 0,
+      lastSeenAt: timestampIso,
+    };
+    mem.contacts.unshift(created);
+    const { workspaceId: _w, psid: _p, ...rest } = created;
+    void _w;
+    void _p;
+    return structuredClone(rest);
+  },
+
+  async upsertTelegramConversation(
+    workspaceId: string,
+    chatId: string,
+    contact: Contact,
+    botUsername: string,
+    autoAssignTeam: string,
+    timestampIso: string
+  ): Promise<Conversation & { psid: string }> {
+    const convId = `conv_tg_${chatId}`;
+    const botLabel = botUsername
+      ? botUsername.startsWith('@')
+        ? botUsername
+        : `@${botUsername}`
+      : 'Telegram Bot';
+    const desiredSubject = `Telegram · ${botLabel}`;
+
+    if (isMongoConnected()) {
+      const existing = await ConversationModel.findOne({ id: convId, workspaceId });
+      if (existing) {
+        if (botUsername && existing.subject !== desiredSubject) {
+          existing.subject = desiredSubject;
+          await existing.save();
+        }
+        const { workspaceId: _w, ...rest } = stripMongoMeta(existing.toObject()) as any;
+        void _w;
+        return rest as Conversation & { psid: string };
+      }
+      const created = {
+        id: convId,
+        workspaceId,
+        contactId: contact.id,
+        psid: chatId,
+        channel: 'telegram' as const,
+        status: 'open' as const,
+        priority: 'normal' as const,
+        important: false,
+        isSpam: false,
+        assignedAgentId: null,
+        assignedTeam: autoAssignTeam || 'Customer Operations',
+        subject: desiredSubject,
+        lastMessagePreview: '',
+        lastMessageAt: timestampIso,
+        unreadCount: 0,
+        sentiment: 'Neutral' as const,
+        tags: ['Telegram', 'Bot API'],
+        messages: [],
+      };
+      const doc = await ConversationModel.create(created);
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc.toObject()) as any;
+      void _w;
+      return rest as Conversation & { psid: string };
+    }
+
+    const existing = mem.conversations.find((c) => c.id === convId && c.workspaceId === workspaceId);
+    if (existing) {
+      if (botUsername && existing.subject !== desiredSubject) {
+        existing.subject = desiredSubject;
+      }
+      const { workspaceId: _w, ...rest } = existing;
+      void _w;
+      return structuredClone(rest) as Conversation & { psid: string };
+    }
+    const created: Conversation & { workspaceId: string; psid: string } = {
+      id: convId,
+      workspaceId,
+      contactId: contact.id,
+      psid: chatId,
+      channel: 'telegram',
+      status: 'open',
+      priority: 'normal',
+      important: false,
+      isSpam: false,
+      assignedAgentId: null,
+      assignedTeam: autoAssignTeam || 'Customer Operations',
+      subject: desiredSubject,
+      lastMessagePreview: '',
+      lastMessageAt: timestampIso,
+      unreadCount: 0,
+      sentiment: 'Neutral',
+      tags: ['Telegram', 'Bot API'],
+      messages: [],
+    };
+    mem.conversations.unshift(created);
+    const { workspaceId: _w, ...rest } = created;
+    void _w;
+    return structuredClone(rest);
+  },
+
+  async appendTelegramMessage(
+    workspaceId: string,
+    convId: string,
+    msg: Conversation['messages'][number],
+    opts: { isInternalNote?: boolean; incrementUnread?: boolean }
+  ): Promise<(Conversation & { psid?: string }) | null> {
+    if (isMongoConnected()) {
+      const conv = await ConversationModel.findOne({ id: convId, workspaceId });
+      if (!conv) return null;
+      if (!conv.messages.some((m: { id?: string }) => m.id === msg.id)) {
+        conv.messages.push(msg as any);
+        conv.messages.sort((a: { createdAt?: string }, b: { createdAt?: string }) =>
+          String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+        );
+      }
+      if (!opts.isInternalNote) {
+        const latestPublic = [...conv.messages]
+          .reverse()
+          .find((m: { isInternalNote?: boolean }) => !m.isInternalNote) as
+          | { content: string; createdAt: string }
+          | undefined;
+        if (latestPublic) {
+          conv.lastMessagePreview = latestPublic.content;
+          conv.lastMessageAt = latestPublic.createdAt;
+        }
+      }
+      if (opts.incrementUnread) {
+        conv.unreadCount = (conv.unreadCount || 0) + 1;
+        conv.status = 'open';
+      } else if (!opts.isInternalNote) {
+        conv.unreadCount = 0;
+      }
+      await conv.save();
+      const { workspaceId: _w, ...rest } = stripMongoMeta(conv.toObject()) as any;
+      void _w;
+      return rest;
+    }
+
+    const conv = mem.conversations.find((c) => c.id === convId && c.workspaceId === workspaceId);
+    if (!conv) return null;
+    if (!conv.messages.some((m) => m.id === msg.id)) {
+      conv.messages.push(msg);
+      conv.messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    }
+    if (!opts.isInternalNote) {
+      const latestPublic = [...conv.messages].reverse().find((m) => !m.isInternalNote);
+      if (latestPublic) {
+        conv.lastMessagePreview = latestPublic.content;
+        conv.lastMessageAt = latestPublic.createdAt;
+      }
+    }
+    if (opts.incrementUnread) {
+      conv.unreadCount += 1;
+      conv.status = 'open';
+    } else if (!opts.isInternalNote) {
+      conv.unreadCount = 0;
+    }
+    const { workspaceId: _w, ...rest } = conv;
+    void _w;
+    return structuredClone(rest);
+  },
+
+  async listTelegramConversations(
+    workspaceId: string
+  ): Promise<Array<Conversation & { psid?: string }>> {
+    if (isMongoConnected()) {
+      const docs = await ConversationModel.find({ workspaceId, channel: 'telegram' })
+        .sort({ lastMessageAt: -1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(({ workspaceId: _w, ...c }) => {
+        void _w;
+        return c as Conversation & { psid?: string };
+      });
+    }
+    return structuredClone(
+      mem.conversations
+        .filter((c) => c.workspaceId === workspaceId && c.channel === 'telegram')
+        .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt))
+        .map(({ workspaceId: _w, ...c }) => {
+          void _w;
+          return c;
+        })
+    );
+  },
+
+  async listTelegramContacts(workspaceId: string): Promise<Contact[]> {
+    if (isMongoConnected()) {
+      const docs = await ContactModel.find({ workspaceId, id: /^ct_tg_/ }).lean<
+        Record<string, any>[]
+      >();
+      return stripMongoList(docs).map(({ workspaceId: _w, psid: _p, ...c }) => {
+        void _w;
+        void _p;
+        return c as Contact;
+      });
+    }
+    return structuredClone(
+      mem.contacts
+        .filter((c) => c.workspaceId === workspaceId && c.id.startsWith('ct_tg_'))
+        .map(({ workspaceId: _w, psid: _p, ...c }) => {
+          void _w;
+          void _p;
+          return c;
+        })
+    );
+  },
+
+  async getTelegramConversationById(
+    workspaceId: string,
+    convId: string
+  ): Promise<(Conversation & { psid?: string }) | null> {
+    if (isMongoConnected()) {
+      const doc = await ConversationModel.findOne({
+        id: convId,
+        workspaceId,
+        channel: 'telegram',
+      }).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc) as any;
+      void _w;
+      return rest;
+    }
+    const conv = mem.conversations.find(
+      (c) => c.id === convId && c.workspaceId === workspaceId && c.channel === 'telegram'
+    );
+    if (!conv) return null;
+    const { workspaceId: _w, ...rest } = conv;
+    void _w;
+    return structuredClone(rest);
+  },
+
+  async enrichTelegramProfile(
+    workspaceId: string,
+    chatId: string,
+    avatarUrl?: string
+  ): Promise<boolean> {
+    const contactId = `ct_tg_${chatId}`;
+    const convId = `conv_tg_${chatId}`;
+    if (!avatarUrl || (!avatarUrl.startsWith('https://') && !avatarUrl.startsWith('/api/telegram/media/'))) {
+      return false;
+    }
+    if (isMongoConnected()) {
+      const contact = await ContactModel.findOne({ id: contactId, workspaceId });
+      if (!contact || contact.avatarUrl === avatarUrl) return false;
+      contact.avatarUrl = avatarUrl;
+      await contact.save();
+      const conv = await ConversationModel.findOne({ id: convId, workspaceId });
+      if (conv) {
+        for (const msg of conv.messages) {
+          if (msg.senderType === 'customer') {
+            msg.senderAvatar = avatarUrl;
+          }
+        }
+        await conv.save();
+      }
+      return true;
+    }
+    const contact = mem.contacts.find((c) => c.id === contactId && c.workspaceId === workspaceId);
+    if (!contact || contact.avatarUrl === avatarUrl) return false;
+    contact.avatarUrl = avatarUrl;
+    const conv = mem.conversations.find((c) => c.id === convId && c.workspaceId === workspaceId);
+    if (conv) {
+      for (const msg of conv.messages) {
+        if (msg.senderType === 'customer') {
+          msg.senderAvatar = avatarUrl;
+        }
+      }
+    }
+    return true;
   },
 };

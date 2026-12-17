@@ -3,6 +3,7 @@ import { Express, Request, Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
+import { maybeTriggerAutoAiReply } from '../services/aiReplyRunner';
 import { getPublicNgrokUrl } from '../services/ngrokTunnel';
 import { dataStore, StoredMessengerConfig } from '../store/dataStore';
 import { maskSecret, timingSafeStringEqual, verifyMetaSignature } from '../utils/crypto';
@@ -486,6 +487,13 @@ async function syncFacebookPageMessenger(
             conversationId: conv.id,
             avatarUrl: contact.avatarUrl,
           });
+          void maybeTriggerAutoAiReply({
+            workspaceId,
+            conversationId: conv.id,
+            messageId: mid,
+            createdAtIso: createdAt,
+            io,
+          });
         }
       }
     }
@@ -780,6 +788,13 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
             if (pageToken && (!contact.avatarUrl || contact.name.startsWith('Messenger User '))) {
               void enrichFacebookProfile(targetWorkspaceId, psid, pageToken, io);
             }
+            void maybeTriggerAutoAiReply({
+              workspaceId: targetWorkspaceId,
+              conversationId: conv.id,
+              messageId: mid,
+              createdAtIso: eventIso,
+              io,
+            });
           }
         } else if (ev?.postback) {
           if (!senderId) continue;

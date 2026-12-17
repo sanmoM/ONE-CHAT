@@ -3,6 +3,7 @@ import {
   BookOpen,
   Bot,
   Coins,
+  Loader2,
   Plus,
   ShieldAlert,
   Sparkles,
@@ -23,6 +24,7 @@ import {
 import {
   useAddKnowledgeMutation,
   useAiBundleQuery,
+  useAiSandboxMutation,
   useConversationsQuery,
   useDeleteKnowledgeMutation,
   useTeamsQuery,
@@ -43,6 +45,7 @@ export function AiAssistantPage() {
   const updateSettings = useUpdateAiSettingsMutation();
   const addKnowledge = useAddKnowledgeMutation();
   const deleteKnowledge = useDeleteKnowledgeMutation();
+  const runAiSandbox = useAiSandboxMutation();
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'settings' | 'sandbox'>('dashboard');
@@ -69,42 +72,29 @@ export function AiAssistantPage() {
     return counts;
   }, [conversations]);
 
-  const runSandbox = () => {
+  const runSandbox = async () => {
     const conv = conversations.find((c) => c.id === selectedConvId) ?? conversations[0];
     if (!conv) return;
-
-    if (sandboxTask === 'summary') {
-      setSandboxOutput(
-        `Thread Summary (${conv.subject}):\n• Customer opened inquiry on ${conv.channel} regarding "${conv.lastMessagePreview}".\n• Current status: ${conv.status.toUpperCase()} | Sentiment: ${conv.sentiment}.\n• Recommended next step: Confirm carrier dispatch window and share live tracking URL.`
-      );
-    } else if (sandboxTask === 'reply') {
-      const tone = settings?.tone ?? 'Professional';
-      setSandboxOutput(
-        `[${tone} Draft Reply · Confidence 92%]\nHello! Thanks for reaching out about "${conv.subject}". I have verified the latest status on our operations side and will send your updated confirmation details shortly. Please let us know if your timeline changes.`
-      );
-    } else if (sandboxTask === 'translate') {
-      setSandboxOutput(
-        `Translated to ${settings?.targetLanguage ?? 'English'}:\n"${conv.lastMessagePreview || conv.subject}"`
-      );
-    } else if (sandboxTask === 'intent') {
-      const lower = conv.lastMessagePreview.toLowerCase();
-      const detectedIntent = lower.includes('invoice') || lower.includes('refund')
-        ? 'Billing & Invoice Verification'
-        : lower.includes('stock') || lower.includes('units')
-        ? 'Pre-Sales Inventory Inquiry'
-        : 'Order & Shipment Status';
-      const handoffTriggered =
-        settings?.humanHandoffEnabled &&
-        settings.handoffKeywords.some((kw) => lower.includes(kw.toLowerCase()));
-      setSandboxOutput(
-        `Detected Intent: ${detectedIntent} (Confidence: 0.91)\nEligible for Auto-Reply: ${
-          handoffTriggered ? 'No — Escalate to Human Queue' : 'Yes (within threshold)'
-        }\nTarget Routing Team: ${settings?.handoffTeam ?? 'Customer Operations'}`
-      );
-    } else {
-      setSandboxOutput(
-        `Sentiment Classification: ${conv.sentiment}\nUrgency Priority: ${conv.priority.toUpperCase()}\nKey Signals: Time-sensitive delivery constraint detected ("${conv.lastMessagePreview.slice(0, 64)}...").`
-      );
+    if (!settings?.enabled) {
+      pushToast({
+        title: 'AI Copilot is paused',
+        description: 'Turn on the AI Copilot toggle at the top right to run live AI previews.',
+        variant: 'error',
+      });
+      return;
+    }
+    try {
+      const res = await runAiSandbox.mutateAsync({
+        conversationId: conv.id,
+        task: sandboxTask,
+      });
+      setSandboxOutput(res.output);
+    } catch (err) {
+      pushToast({
+        title: 'AI preview failed',
+        description: err instanceof Error ? err.message : 'Unable to generate AI preview.',
+        variant: 'error',
+      });
     }
   };
 
@@ -383,7 +373,7 @@ export function AiAssistantPage() {
                       Autonomous Auto-Reply
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Send verified Knowledge Base answers when confidence exceeds threshold
+                      Automatically read previous messages and reply to new inbound messages in the user’s language
                     </p>
                   </div>
                   <Switch
@@ -677,9 +667,16 @@ export function AiAssistantPage() {
             </div>
 
             <div className="flex justify-end">
-              <Button onClick={runSandbox} disabled={conversations.length === 0}>
-                <Sparkles className="h-4 w-4" />
-                Run AI Preview
+              <Button
+                onClick={() => void runSandbox()}
+                disabled={conversations.length === 0 || runAiSandbox.isPending}
+              >
+                {runAiSandbox.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                {runAiSandbox.isPending ? 'Generating...' : 'Run AI Preview'}
               </Button>
             </div>
           </div>

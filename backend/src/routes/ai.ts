@@ -1,9 +1,11 @@
 import { Router } from 'express';
+import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
+import { dispatchAiReplyToConversation } from '../services/aiReplyRunner';
+import { generateConversationSuggestions, runAiSandboxTask } from '../services/geminiAi';
 import { dataStore } from '../store/dataStore';
-
-const router = Router();
+import type { Conversation } from '../types';
 
 const aiSettingsSchema = z.object({
   enabled: z.boolean(),
@@ -27,36 +29,207 @@ const knowledgeSchema = z.object({
   content: z.string().trim().min(5).max(8000),
 });
 
-router.get('/overview', requireAuth, async (req, res) => {
-  const workspaceId = getWorkspaceId(req);
-  const bundle = await dataStore.getAiBundle(workspaceId);
-  return res.json(bundle);
+const aiReplySchema = z.object({
+  targetMessageId: z.string().trim().max(160).optional(),
 });
 
-router.put('/settings', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-  const parsed = aiSettingsSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid AI settings' });
+const sandboxSchema = z.object({
+  conversationId: z.string().trim().min(1).max(160),
+  task: z.enum(['summary', 'reply', 'translate', 'sentiment', 'intent']),
+});
+
+async function loadConversationAndContact(
+  workspaceId: string,
+  conversationId: string
+): Promise<{ conversation: Conversation | null; contactName: string }> {
+  if (conversationId.startsWith('conv_tg_')) {
+    const [conv, contacts] = await Promise.all([
+      dataStore.getTelegramConversationById(workspaceId, conversationId),
+      dataStore.listTelegramContacts(workspaceId),
+    ]);
+    const contactName = conv
+      ? contacts.find((c) => c.id === conv.contactId)?.name || 'Customer'
+      : 'Customer';
+    return { conversation: conv, contactName };
   }
-  const workspaceId = getWorkspaceId(req);
-  const updated = await dataStore.updateAiSettings(workspaceId, parsed.data);
-  return res.json(updated);
-});
-
-router.post('/knowledge', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-  const parsed = knowledgeSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid knowledge item' });
+  if (conversationId.startsWith('conv_fb_')) {
+    const [conv, contacts] = await Promise.all([
+      dataStore.getMessengerConversationById(workspaceId, conversationId),
+      dataStore.listMessengerContacts(workspaceId),
+    ]);
+    const contactName = conv
+      ? contacts.find((c) => c.id === conv.contactId)?.name || 'Customer'
+      : 'Customer';
+    return { conversation: conv, contactName };
   }
-  const workspaceId = getWorkspaceId(req);
-  const created = await dataStore.addAiKnowledge(workspaceId, parsed.data);
-  return res.status(201).json(created);
-});
+  const [convs, contacts] = await Promise.all([
+    dataStore.listConversations(workspaceId),
+    dataStore.listContacts(workspaceId),
+  ]);
+  const conv = convs.find((c) => c.id === conversationId) ?? null;
+  const contactName = conv
+    ? contacts.find((c) => c.id === conv.contactId)?.name || 'Customer'
+    : 'Customer';
+  return { conversation: conv, contactName };
+}
 
-router.delete('/knowledge/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-  const workspaceId = getWorkspaceId(req);
-  await dataStore.deleteAiKnowledge(workspaceId, String(req.params.id));
-  return res.json({ ok: true });
-});
+export function createAiRouter(io: SocketIOServer): Router {
+  const router = Router();
 
-export default router;
+  router.get('/overview', requireAuth, async (req, res) => {
+    const workspaceId = getWorkspaceId(req);
+    const bundle = await dataStore.getAiBundle(workspaceId);
+    return res.json(bundle);
+  });
+
+  router.put('/settings', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const parsed = aiSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ message: parsed.error.issues[0]?.message || 'Invalid AI settings' });
+    }
+    const workspaceId = getWorkspaceId(req);
+    const updated = await dataStore.updateAiSettings(workspaceId, parsed.data);
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { enabled: updated.enabled });
+    return res.json(updated);
+  });
+
+  router.post('/knowledge', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const parsed = knowledgeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ message: parsed.error.issues[0]?.message || 'Invalid knowledge item' });
+    }
+    const workspaceId = getWorkspaceId(req);
+    const created = await dataStore.addAiKnowledge(workspaceId, parsed.data);
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'knowledge' });
+    return res.status(201).json(created);
+  });
+
+  router.delete('/knowledge/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const workspaceId = getWorkspaceId(req);
+    await dataStore.deleteAiKnowledge(workspaceId, String(req.params.id));
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'knowledge' });
+    return res.json({ ok: true });
+  });
+
+  router.post(
+    '/conversations/:conversationId/reply',
+    requireAuth,
+    requireSameOriginOrHeader,
+    async (req, res) => {
+      const parsed = aiReplySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ message: 'Invalid AI reply request' });
+      }
+      const workspaceId = getWorkspaceId(req);
+      const conversationId = String(req.params.conversationId || '').trim();
+      const result = await dispatchAiReplyToConversation({
+        workspaceId,
+        conversationId,
+        io,
+        targetMessageId: parsed.data.targetMessageId,
+        isAutoReply: false,
+      });
+
+      if (!result.ok) {
+        return res
+          .status(result.statusCode || 400)
+          .json({ message: result.error || 'Failed to send AI reply.' });
+      }
+
+      io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'reply' });
+      return res.json({
+        conversation: result.conversation,
+        message: result.message,
+        delivered: result.delivered,
+        warning: result.warning,
+      });
+    }
+  );
+
+  router.post(
+    '/conversations/:conversationId/suggestions',
+    requireAuth,
+    requireSameOriginOrHeader,
+    async (req, res) => {
+      const workspaceId = getWorkspaceId(req);
+      const conversationId = String(req.params.conversationId || '').trim();
+      const aiBundle = await dataStore.getAiBundle(workspaceId);
+      if (!aiBundle.settings.enabled) {
+        return res.status(400).json({
+          message: 'AI Copilot is disabled in the AI module. Enable it in AI Assistant first.',
+        });
+      }
+
+      const { conversation, contactName } = await loadConversationAndContact(
+        workspaceId,
+        conversationId
+      );
+      if (!conversation) {
+        return res.status(404).json({ message: 'Conversation not found.' });
+      }
+
+      try {
+        const suggestions = await generateConversationSuggestions({
+          workspaceId,
+          conversation,
+          contactName,
+          settings: aiBundle.settings,
+          knowledge: aiBundle.knowledge,
+        });
+        await dataStore.recordAiUsage(workspaceId, { kind: 'suggestion' });
+        return res.json({ suggestions });
+      } catch (err) {
+        return res.status(502).json({
+          message: err instanceof Error ? err.message : 'Failed to generate AI suggestions.',
+        });
+      }
+    }
+  );
+
+  router.post('/sandbox', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const parsed = sandboxSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: 'Invalid sandbox request' });
+    }
+    const workspaceId = getWorkspaceId(req);
+    const aiBundle = await dataStore.getAiBundle(workspaceId);
+    if (!aiBundle.settings.enabled) {
+      return res.status(400).json({
+        message: 'AI Copilot is disabled in the AI module. Toggle "Copilot Active" on first.',
+      });
+    }
+
+    const { conversation, contactName } = await loadConversationAndContact(
+      workspaceId,
+      parsed.data.conversationId
+    );
+    if (!conversation) {
+      return res.status(404).json({ message: 'Conversation not found.' });
+    }
+
+    try {
+      const output = await runAiSandboxTask({
+        workspaceId,
+        task: parsed.data.task,
+        conversation,
+        contactName,
+        settings: aiBundle.settings,
+        knowledge: aiBundle.knowledge,
+      });
+      await dataStore.recordAiUsage(workspaceId, {
+        kind: parsed.data.task === 'summary' ? 'summary' : 'suggestion',
+      });
+      return res.json({ output });
+    } catch (err) {
+      return res.status(502).json({
+        message: err instanceof Error ? err.message : 'AI preview failed.',
+      });
+    }
+  });
+
+  return router;
+}

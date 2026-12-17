@@ -28,16 +28,23 @@ import {
 import {
   useChannelsQuery,
   useClearMessengerEventsMutation,
+  useClearTelegramEventsMutation,
   useConnectMetaSuiteMutation,
   useCreateChannelMutation,
+  useEnableTelegramPollingMutation,
   useMessengerStateQuery,
   useNgrokStatusQuery,
   useSaveMessengerConfigMutation,
+  useSaveTelegramConfigMutation,
+  useSetTelegramWebhookMutation,
   useStartNgrokMutation,
   useStopNgrokMutation,
   useSyncMessengerMessagesMutation,
+  useSyncTelegramMessagesMutation,
   useTeamsQuery,
+  useTelegramStateQuery,
   useTestMessengerVerifyMutation,
+  useTestTelegramBotMutation,
   useUpdateChannelMutation,
   useVerifyChannelWebhookMutation,
 } from '@/hooks/useQueries';
@@ -118,6 +125,7 @@ export function ChannelsPage() {
   const { data: channels = [] } = useChannelsQuery();
   const { data: teams = [] } = useTeamsQuery();
   const { data: messengerState } = useMessengerStateQuery();
+  const { data: telegramState } = useTelegramStateQuery();
   const { data: ngrokStatus } = useNgrokStatusQuery();
   const createChannel = useCreateChannelMutation();
   const updateChannel = useUpdateChannelMutation();
@@ -127,13 +135,19 @@ export function ChannelsPage() {
   const testMessengerVerify = useTestMessengerVerifyMutation();
   const clearMessengerEvents = useClearMessengerEventsMutation();
   const syncMessengerMessages = useSyncMessengerMessagesMutation();
+  const saveTelegramConfig = useSaveTelegramConfigMutation();
+  const testTelegramBot = useTestTelegramBotMutation();
+  const syncTelegramMessages = useSyncTelegramMessagesMutation();
+  const setTelegramWebhook = useSetTelegramWebhookMutation();
+  const enableTelegramPolling = useEnableTelegramPollingMutation();
+  const clearTelegramEvents = useClearTelegramEventsMutation();
   const startNgrok = useStartNgrokMutation();
   const stopNgrok = useStopNgrokMutation();
   const { pushToast, setActiveSection, activeWorkspaceId } = useAppStore();
 
-  const [pageTab, setPageTab] = useState<'accounts' | 'messenger-live' | 'guides' | 'meta-hub'>(
-    'accounts'
-  );
+  const [pageTab, setPageTab] = useState<
+    'accounts' | 'messenger-live' | 'telegram-live' | 'guides' | 'meta-hub'
+  >('accounts');
   const [selectedGuideKey, setSelectedGuideKey] = useState<SetupGuideKey>('meta_suite');
 
   const [filter, setFilter] = useState<'all' | 'connected' | 'attention' | 'disconnected'>('all');
@@ -187,6 +201,13 @@ export function ChannelsPage() {
   const [msPageTokenInput, setMsPageTokenInput] = useState('');
   const [msTestBanner, setMsTestBanner] = useState<{ ok: boolean; message: string } | null>(null);
 
+  // Live Telegram Bot configuration state
+  const [tgBotUsername, setTgBotUsername] = useState('');
+  const [tgTeam, setTgTeam] = useState('Customer Operations');
+  const [tgBotTokenInput, setTgBotTokenInput] = useState('');
+  const [tgWebhookSecretInput, setTgWebhookSecretInput] = useState('');
+  const [tgTestBanner, setTgTestBanner] = useState<{ ok: boolean; message: string } | null>(null);
+
   // ngrok Tunnel transient inputs (never persisted in browser)
   const [ngrokAuthtokenInput, setNgrokAuthtokenInput] = useState('');
   const [ngrokDomainInput, setNgrokDomainInput] = useState('');
@@ -236,6 +257,12 @@ export function ChannelsPage() {
     messengerState?.config?.verifyToken,
     messengerState?.config?.autoAssignTeam,
   ]);
+
+  useEffect(() => {
+    if (!telegramState?.config) return;
+    setTgBotUsername(telegramState.config.botUsername || '');
+    setTgTeam(telegramState.config.autoAssignTeam || 'Customer Operations');
+  }, [telegramState?.config?.botUsername, telegramState?.config?.autoAssignTeam]);
 
   const copyText = (key: string, value: string, label: string) => {
     navigator.clipboard?.writeText(value);
@@ -296,6 +323,30 @@ export function ChannelsPage() {
         return;
       }
 
+      if (values.type === 'telegram') {
+        const tg = await saveTelegramConfig.mutateAsync({
+          botUsername: values.platformIdValue?.trim() || values.handle.trim(),
+          autoAssignTeam: values.autoAssignTeam,
+          botToken: addTransientToken.trim() || undefined,
+          disconnected: false,
+        });
+        setAddTransientToken('');
+        setOauthResult(
+          tg.config.hasBotToken
+            ? {
+                ok: true,
+                message: `Telegram Bot ${tg.config.botUsername || ''} saved and live Bot API polling/webhook ready.`,
+              }
+            : {
+                ok: false,
+                message:
+                  'Telegram Bot username saved. Add your @BotFather token to start receiving and replying to messages.',
+              }
+        );
+        setOauthStep('callback');
+        return;
+      }
+
       await new Promise((r) => setTimeout(r, 450));
       await createChannel.mutateAsync({
         type: values.type as ChannelType,
@@ -307,9 +358,7 @@ export function ChannelsPage() {
         oauthScopes: guide.requiredScopes,
         webhookEvents: guide.webhookEvents,
         oauthConnectedAs:
-          values.type === 'telegram'
-            ? 'BotFather Webhook Registered'
-            : values.type === 'tiktok'
+          values.type === 'tiktok'
             ? 'Pending Partner API Approval'
             : values.type === 'linkedin'
             ? 'LinkedIn App Pending Verification'
@@ -349,6 +398,13 @@ export function ChannelsPage() {
   const handleSaveDrawerConfig = async () => {
     if (!activeDetail) return;
     try {
+      if (activeDetail.id === 'ch_tg_live' && transientTokenInput.trim()) {
+        await saveTelegramConfig.mutateAsync({
+          botUsername: editPlatformId.trim() || editHandle.trim(),
+          autoAssignTeam: editTeam,
+          botToken: transientTokenInput.trim(),
+        });
+      }
       await updateChannel.mutateAsync({
         id: activeDetail.id,
         name: editName.trim() || activeDetail.name,
@@ -622,6 +678,66 @@ export function ChannelsPage() {
     }
   };
 
+  const handleSaveTelegramLive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await saveTelegramConfig.mutateAsync({
+        botUsername: tgBotUsername.trim(),
+        autoAssignTeam: tgTeam,
+        botToken: tgBotTokenInput.trim() || undefined,
+        webhookSecret: tgWebhookSecretInput.trim() || undefined,
+      });
+      setTgBotTokenInput('');
+      setTgWebhookSecretInput('');
+      pushToast({
+        title: 'Telegram Bot configuration saved',
+        description: res.config.botUsername
+          ? `Connected ${res.config.botUsername} on server.`
+          : 'Bot settings and server credentials updated.',
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Failed to save Telegram config',
+        description: err instanceof Error ? err.message : 'Server rejected Telegram update.',
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleTestTelegramBot = async () => {
+    try {
+      const res = await testTelegramBot.mutateAsync();
+      setTgTestBanner({ ok: res.ok, message: res.message });
+      pushToast({
+        title: res.ok ? 'Telegram Bot verified' : 'Telegram Bot check failed',
+        description: res.message,
+        variant: res.ok ? 'success' : 'error',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to reach Telegram Bot API.';
+      setTgTestBanner({ ok: false, message });
+      pushToast({ title: 'Telegram verification failed', description: message, variant: 'error' });
+    }
+  };
+
+  const handleSyncTelegramMessages = async () => {
+    try {
+      const res = await syncTelegramMessages.mutateAsync();
+      const summary = `Synced ${res.botUsername || 'Telegram Bot'} · ${res.importedMessages} new message(s) (${res.mode === 'webhook' ? 'Webhook mode' : 'Live Polling'}).`;
+      setTgTestBanner({ ok: true, message: summary });
+      pushToast({
+        title: 'Telegram messages synced',
+        description: summary,
+        variant: 'success',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to sync Telegram messages.';
+      setTgTestBanner({ ok: false, message });
+      pushToast({ title: 'Telegram sync failed', description: message, variant: 'error' });
+    }
+  };
+
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-6">
       {/* Page Header */}
@@ -639,6 +755,10 @@ export function ChannelsPage() {
           <Button variant="outline" size="sm" onClick={() => setPageTab('messenger-live')}>
             <Webhook className="h-4 w-4" />
             Messenger Webhook
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setPageTab('telegram-live')}>
+            <ChannelIcon channel="telegram" className="h-4 w-4" />
+            Telegram Bot
           </Button>
           <Button variant="outline" size="sm" onClick={() => setActiveSection('widget')}>
             <MessageSquareCode className="h-4 w-4" />
@@ -670,6 +790,11 @@ export function ChannelsPage() {
               id: 'messenger-live',
               label: 'Messenger Webhook (Live)',
               count: messengerState?.events.length ?? 0,
+            },
+            {
+              id: 'telegram-live',
+              label: 'Telegram Bot (Live)',
+              count: telegramState?.events.length ?? 0,
             },
             { id: 'guides', label: 'How to Configure (All 8 Platforms)', count: GUIDE_ORDER.length },
             { id: 'meta-hub', label: 'Meta All-Platform Chat', count: metaChannelsCount },
@@ -1325,6 +1450,328 @@ export function ChannelsPage() {
                         ? 'Accepted (No App Secret set)'
                         : 'GET Challenge'}
                       {ev.pageId ? ` · Page ${ev.pageId}` : ''}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: LIVE TELEGRAM BOT API SETUP & EVENT MONITOR */}
+      {pageTab === 'telegram-live' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <form
+            onSubmit={handleSaveTelegramLive}
+            className="lg:col-span-7 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
+                  <ChannelIcon channel="telegram" className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Telegram Bot Live Integration
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Official @BotFather Bot API with real-time polling, HTTPS webhooks, user avatars, and Inbox replies.
+                  </p>
+                </div>
+              </div>
+              <StatusIndicator
+                tone={
+                  telegramState?.config.hasBotToken && !telegramState.config.disconnected
+                    ? 'success'
+                    : 'warning'
+                }
+                label={
+                  telegramState?.config.disconnected
+                    ? 'Disconnected'
+                    : telegramState?.config.hasBotToken
+                    ? telegramState.config.mode === 'webhook'
+                      ? 'Webhook Live'
+                      : 'Polling Live'
+                    : 'Token Needed'
+                }
+              />
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Delivery Mode: {telegramState?.config.mode === 'webhook' ? 'HTTPS Webhook' : 'Live Bot API Polling (getUpdates)'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={enableTelegramPolling.isPending}
+                    onClick={async () => {
+                      try {
+                        const r = await enableTelegramPolling.mutateAsync();
+                        setTgTestBanner({ ok: r.ok, message: r.message || 'Live polling active.' });
+                        pushToast({
+                          title: 'Live polling activated',
+                          description: r.message,
+                          variant: 'success',
+                        });
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : 'Unable to switch to polling.';
+                        setTgTestBanner({ ok: false, message: msg });
+                      }
+                    }}
+                  >
+                    Use Live Polling
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={setTelegramWebhook.isPending || !isNgrokLive}
+                    title={isNgrokLive ? 'Register ngrok HTTPS webhook on Telegram' : 'Start ngrok HTTPS tunnel in Messenger tab first'}
+                    onClick={async () => {
+                      try {
+                        const r = await setTelegramWebhook.mutateAsync(ngrokStatus?.url || undefined);
+                        setTgTestBanner({ ok: r.ok, message: r.message });
+                        pushToast({
+                          title: 'Telegram webhook registered',
+                          description: r.message,
+                          variant: 'success',
+                        });
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : 'Failed to register webhook.';
+                        setTgTestBanner({ ok: false, message: msg });
+                      }
+                    }}
+                  >
+                    Register HTTPS Webhook
+                  </Button>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Live Polling checks for new messages sent to{' '}
+                <code className="font-mono">{telegramState?.config.botUsername || '@onechatmbot'}</code>{' '}
+                every 4 seconds automatically — no public tunnel required.
+              </p>
+              {telegramState?.config.webhookUrl && (
+                <code className="block rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs text-slate-800 dark:text-slate-200 break-all">
+                  {telegramState.config.webhookUrl}
+                </code>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Telegram Bot Username
+                </label>
+                <Input
+                  className="font-mono text-xs"
+                  value={tgBotUsername}
+                  onChange={(e) => setTgBotUsername(e.target.value)}
+                  placeholder="@onechatmbot"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Default Routing Team
+                </label>
+                <Select value={tgTeam} onChange={(e) => setTgTeam(e.target.value)}>
+                  {teamOptions.map((teamName) => (
+                    <option key={teamName} value={teamName}>
+                      {teamName}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {telegramState?.config.botDisplayName && (
+                <div className="sm:col-span-2 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-3">
+                  <span>
+                    Bot Name: <strong>{telegramState.config.botDisplayName}</strong>
+                  </span>
+                  {telegramState.config.botId && (
+                    <span className="font-mono text-slate-500">
+                      Bot ID: {telegramState.config.botId}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3.5">
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
+                Server-Side @BotFather Credentials (Never exposed to browser)
+              </p>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Bot HTTP API Token
+                  </label>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-mono text-slate-500">
+                      {telegramState?.config.hasBotToken
+                        ? `Saved (${telegramState.config.botTokenMasked})${telegramState.config.botTokenFromEnv ? ' · env' : ''}`
+                        : 'Not set'}
+                    </span>
+                    {telegramState?.config.hasBotToken && !telegramState.config.botTokenFromEnv && (
+                      <button
+                        type="button"
+                        onClick={() => saveTelegramConfig.mutate({ clearBotToken: true })}
+                        className="text-red-600 hover:underline cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={tgBotTokenInput}
+                  onChange={(e) => setTgBotTokenInput(e.target.value)}
+                  placeholder={
+                    telegramState?.config.hasBotToken
+                      ? 'Leave blank to keep existing @BotFather token'
+                      : 'Paste @BotFather HTTP API token'
+                  }
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Webhook Secret Header (X-Telegram-Bot-Api-Secret-Token)
+                  </label>
+                  <span className="font-mono text-[11px] text-slate-500">
+                    {telegramState?.config.hasWebhookSecret
+                      ? `Saved (${telegramState.config.webhookSecretMasked})`
+                      : 'Auto-generated'}
+                  </span>
+                </div>
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={tgWebhookSecretInput}
+                  onChange={(e) => setTgWebhookSecretInput(e.target.value)}
+                  placeholder="Optional: rotate webhook secret token"
+                />
+              </div>
+            </div>
+
+            {tgTestBanner && (
+              <div
+                className={cn(
+                  'rounded-lg border p-3 text-xs flex items-start gap-2',
+                  tgTestBanner.ok
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300'
+                    : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300'
+                )}
+              >
+                {tgTestBanner.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                )}
+                <span>{tgTestBanner.message}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleTestTelegramBot}
+                  disabled={testTelegramBot.isPending}
+                >
+                  <Activity className="h-4 w-4" />
+                  {testTelegramBot.isPending ? 'Verifying...' : 'Verify Bot (getMe)'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleSyncTelegramMessages}
+                  disabled={syncTelegramMessages.isPending}
+                >
+                  <RefreshCw
+                    className={cn('h-4 w-4', syncTelegramMessages.isPending && 'animate-spin')}
+                  />
+                  {syncTelegramMessages.isPending ? 'Syncing...' : 'Sync Bot Updates'}
+                </Button>
+              </div>
+              <Button type="submit" disabled={saveTelegramConfig.isPending}>
+                <Webhook className="h-4 w-4" />
+                {saveTelegramConfig.isPending ? 'Saving...' : 'Save Telegram Config'}
+              </Button>
+            </div>
+          </form>
+
+          {/* Right: Live Telegram Update & Webhook Log */}
+          <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Live Telegram Bot Activity
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Real Bot API updates, verifications & messages received
+                </p>
+              </div>
+              {(telegramState?.events.length ?? 0) > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => clearTelegramEvents.mutate()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear
+                </Button>
+              )}
+            </div>
+
+            {!telegramState?.events.length ? (
+              <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center space-y-2">
+                <ChannelIcon channel="telegram" className="h-6 w-6 mx-auto" />
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  No Telegram updates logged yet
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Send a message to{' '}
+                  <strong>{telegramState?.config.botUsername || '@onechatmbot'}</strong> on Telegram
+                  or click <strong>Verify Bot (getMe)</strong> — live events appear here automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+                {telegramState.events.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusIndicator
+                        tone={ev.ok ? 'success' : 'danger'}
+                        label={ev.kind.toUpperCase()}
+                      />
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                        {ev.timestamp.slice(11, 19)} UTC
+                      </span>
+                    </div>
+                    <p className="font-medium text-slate-800 dark:text-slate-200">{ev.summary}</p>
+                    {ev.payloadSnippet && (
+                      <code className="block text-[11px] font-mono text-slate-600 dark:text-slate-400 break-all">
+                        {ev.payloadSnippet}
+                      </code>
+                    )}
+                    <p className="text-[10px] text-slate-400">
+                      {ev.senderUsername ? `${ev.senderUsername} · ` : ''}
+                      {ev.chatId ? `Chat ${ev.chatId}` : 'Telegram Bot API'}
                     </p>
                   </div>
                 ))}

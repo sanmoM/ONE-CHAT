@@ -432,6 +432,46 @@ const MessengerWebhookLogSchema = new Schema(
   { timestamps: true }
 );
 
+const TelegramConfigSchema = new Schema(
+  {
+    workspaceId: { type: String, required: true, unique: true },
+    botToken: { type: String, default: '' },
+    botUsername: { type: String, default: '' },
+    botDisplayName: { type: String, default: '' },
+    botId: { type: String, default: '' },
+    webhookSecret: { type: String, default: '' },
+    autoAssignTeam: { type: String, default: 'Customer Operations' },
+    mode: { type: String, enum: ['polling', 'webhook'], default: 'polling' },
+    webhookUrl: { type: String, default: '' },
+    lastUpdateId: { type: Number, default: 0 },
+    verifiedAt: { type: String, default: null },
+    lastEventAt: { type: String, default: null },
+    inboundToday: { type: Number, default: 0 },
+    disconnected: { type: Boolean, default: false },
+    seenMessageIds: [{ type: String }],
+  },
+  { timestamps: true }
+);
+
+const TelegramWebhookLogSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    kind: {
+      type: String,
+      enum: ['verification', 'message', 'callback_query', 'echo', 'sync', 'rejected'],
+      required: true,
+    },
+    ok: { type: Boolean, required: true },
+    chatId: { type: String },
+    senderUsername: { type: String },
+    summary: { type: String, required: true },
+    payloadSnippet: { type: String },
+    timestamp: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+
 export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
 export const SessionModel = mongoose.models.Session || mongoose.model('Session', SessionSchema);
 export const PasswordResetOtpModel =
@@ -472,3 +512,8 @@ export const MessengerConfigModel =
 export const MessengerWebhookLogModel =
   mongoose.models.MessengerWebhookLog ||
   mongoose.model('MessengerWebhookLog', MessengerWebhookLogSchema);
+export const TelegramConfigModel =
+  mongoose.models.TelegramConfig || mongoose.model('TelegramConfig', TelegramConfigSchema);
+export const TelegramWebhookLogModel =
+  mongoose.models.TelegramWebhookLog ||
+  mongoose.model('TelegramWebhookLog', TelegramWebhookLogSchema);

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
+  Bot,
   Check,
   CheckCheck,
   Clock,
   Inbox,
   Languages,
+  Loader2,
   Lock,
   Mail,
   PanelRightClose,
@@ -25,10 +27,14 @@ import {
 import {
   useAddContactNoteMutation,
   useAgentsQuery,
+  useAiBundleQuery,
+  useAiReplyMutation,
+  useAiSuggestionsMutation,
   useContactsQuery,
   useConversationsQuery,
   useSendMessageMutation,
   useSyncMessengerMessagesMutation,
+  useSyncTelegramMessagesMutation,
   useTeamsQuery,
   useUpdateContactTagsMutation,
   useUpdateConversationMutation,
@@ -79,12 +85,20 @@ export function InboxPage() {
   const { data: contacts = [] } = useContactsQuery();
   const { data: agents = [] } = useAgentsQuery();
   const { data: teams = [] } = useTeamsQuery();
+  const { data: aiData } = useAiBundleQuery();
 
   const sendMessage = useSendMessageMutation();
+  const aiReply = useAiReplyMutation();
+  const aiSuggest = useAiSuggestionsMutation();
   const updateConversation = useUpdateConversationMutation();
   const addNote = useAddContactNoteMutation();
   const updateTags = useUpdateContactTagsMutation();
   const syncMessenger = useSyncMessengerMessagesMutation();
+  const syncTelegram = useSyncTelegramMessagesMutation();
+
+  const aiSettings = aiData?.settings;
+  const aiEnabled = Boolean(aiSettings?.enabled);
+  const aiAutoReply = Boolean(aiSettings?.enabled && aiSettings?.autoReplyEnabled);
 
   const [category, setCategory] = useState<InboxCategory>('all');
   const [channelFilter, setChannelFilter] = useState<ChannelType | 'all'>('all');
@@ -95,6 +109,8 @@ export function InboxPage() {
   const [showQuickReplies, setShowQuickReplies] = useState(false);
   const [showCustomerPanel, setShowCustomerPanel] = useState(true);
   const [showTranslation, setShowTranslation] = useState<Record<string, boolean>>({});
+  const [replyingMsgId, setReplyingMsgId] = useState<string | null>(null);
+  const [generatedSuggestions, setGeneratedSuggestions] = useState<Record<string, string[]>>({});
   const [newNoteText, setNewNoteText] = useState('');
   const [newLabelText, setNewLabelText] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -115,31 +131,33 @@ export function InboxPage() {
   }, [conversations, currentUser.id]);
 
   const filteredConversations = useMemo(() => {
-    return conversations.filter((conv) => {
-      const contact = contacts.find((c) => c.id === conv.contactId);
-      let matchesCat = true;
-      if (category === 'spam') {
-        matchesCat = Boolean(conv.isSpam);
-      } else {
-        if (conv.isSpam) return false;
-        if (category === 'unread') matchesCat = conv.unreadCount > 0;
-        else if (category === 'mine') matchesCat = conv.assignedAgentId === currentUser.id;
-        else if (category === 'unassigned') matchesCat = !conv.assignedAgentId;
-        else if (category === 'pending') matchesCat = conv.status === 'pending';
-        else if (category === 'resolved') matchesCat = conv.status === 'resolved';
-        else if (category === 'important') matchesCat = Boolean(conv.important);
-      }
+    return conversations
+      .filter((conv) => {
+        const contact = contacts.find((c) => c.id === conv.contactId);
+        let matchesCat = true;
+        if (category === 'spam') {
+          matchesCat = Boolean(conv.isSpam);
+        } else {
+          if (conv.isSpam) return false;
+          if (category === 'unread') matchesCat = conv.unreadCount > 0;
+          else if (category === 'mine') matchesCat = conv.assignedAgentId === currentUser.id;
+          else if (category === 'unassigned') matchesCat = !conv.assignedAgentId;
+          else if (category === 'pending') matchesCat = conv.status === 'pending';
+          else if (category === 'resolved') matchesCat = conv.status === 'resolved';
+          else if (category === 'important') matchesCat = Boolean(conv.important);
+        }
 
-      const matchesChannel = channelFilter === 'all' || conv.channel === channelFilter;
-      const q = searchTerm.toLowerCase();
-      const matchesSearch =
-        !q ||
-        conv.subject.toLowerCase().includes(q) ||
-        conv.lastMessagePreview.toLowerCase().includes(q) ||
-        (contact?.name.toLowerCase().includes(q) ?? false);
+        const matchesChannel = channelFilter === 'all' || conv.channel === channelFilter;
+        const q = searchTerm.toLowerCase();
+        const matchesSearch =
+          !q ||
+          conv.subject.toLowerCase().includes(q) ||
+          conv.lastMessagePreview.toLowerCase().includes(q) ||
+          (contact?.name.toLowerCase().includes(q) ?? false);
 
-      return matchesCat && matchesChannel && matchesSearch;
-    });
+        return matchesCat && matchesChannel && matchesSearch;
+      })
+      .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime());
   }, [conversations, contacts, category, channelFilter, searchTerm, currentUser.id]);
 
   const activeConversation =
@@ -147,18 +165,25 @@ export function InboxPage() {
     filteredConversations[0] ??
     conversations[0];
 
+  const sortedMessages = useMemo(() => {
+    if (!activeConversation) return [];
+    return [...activeConversation.messages].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+  }, [activeConversation]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeConversation?.id, activeConversation?.messages.length]);
+  }, [activeConversation?.id, sortedMessages.length]);
 
   const activeContact = contacts.find((c) => c.id === activeConversation?.contactId);
   const activeLastCustomerIso = useMemo(() => {
-    if (!activeConversation) return undefined;
-    const lastCustomerMsg = [...activeConversation.messages]
+    if (!sortedMessages.length) return activeContact?.lastSeenAt || activeConversation?.lastMessageAt;
+    const lastCustomerMsg = [...sortedMessages]
       .reverse()
       .find((m) => m.senderType === 'customer');
-    return lastCustomerMsg?.createdAt || activeContact?.lastSeenAt || activeConversation.lastMessageAt;
-  }, [activeConversation, activeContact?.lastSeenAt]);
+    return lastCustomerMsg?.createdAt || activeContact?.lastSeenAt || activeConversation?.lastMessageAt;
+  }, [sortedMessages, activeContact?.lastSeenAt, activeConversation?.lastMessageAt]);
   const activeIsOnline = isUserActiveOnline(activeLastCustomerIso);
   const contactHistory = useMemo(
     () =>
@@ -177,13 +202,59 @@ export function InboxPage() {
   }, [teams, activeConversation?.assignedTeam]);
 
   const aiSuggestions = useMemo(() => {
-    if (!activeConversation || !activeContact) return [];
+    if (!activeConversation || !activeContact || !aiEnabled || !aiSettings?.replySuggestions) {
+      return [];
+    }
+    const custom = generatedSuggestions[activeConversation.id];
+    if (custom && custom.length > 0) return custom;
     const first = (activeContact.name || 'there').split(' ')[0];
     return [
       `Hi ${first}, thank you for reaching out regarding "${activeConversation.subject}". Let me review this for you now.`,
-      `I am checking your account details and will follow up with an update shortly.`,
+      `I am checking your details and will follow up with an update shortly.`,
     ];
-  }, [activeConversation, activeContact]);
+  }, [activeConversation, activeContact, aiEnabled, aiSettings?.replySuggestions, generatedSuggestions]);
+
+  const handleAiReply = async (targetMessageId?: string) => {
+    if (!activeConversation) return;
+    if (!aiEnabled) {
+      pushToast({
+        title: 'AI is disabled in the AI module',
+        description: 'Open AI Assistant and turn on AI Copilot to enable AI replies.',
+        variant: 'error',
+      });
+      return;
+    }
+    setReplyingMsgId(targetMessageId ?? null);
+    try {
+      const res = await aiReply.mutateAsync({
+        conversationId: activeConversation.id,
+        targetMessageId,
+      });
+      if (res.warning) {
+        pushToast({
+          title: 'AI reply saved with delivery warning',
+          description: res.warning,
+          variant: 'error',
+        });
+      } else {
+        pushToast({
+          title: 'AI reply sent in user’s language',
+          description: res.delivered
+            ? `Delivered via ${CHANNEL_META[activeConversation.channel].label}`
+            : undefined,
+          variant: 'success',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'AI reply failed',
+        description: err instanceof Error ? err.message : 'Unable to generate AI reply.',
+        variant: 'error',
+      });
+    } finally {
+      setReplyingMsgId(null);
+    }
+  };
 
   const handleSend = async () => {
     if (!activeConversation || (!draftText.trim() && !pendingAttachment)) return;
@@ -201,13 +272,20 @@ export function InboxPage() {
     });
     if (result.metaWarning) {
       pushToast({
-        title: 'Messenger reply not delivered to Facebook',
+        title: activeConversation.id.startsWith('conv_tg_')
+          ? 'Telegram reply not delivered'
+          : 'Messenger reply not delivered to Facebook',
         description: result.metaWarning,
         variant: 'error',
       });
     } else if (result.metaDelivered) {
       pushToast({
         title: 'Delivered via Meta Messenger API',
+        variant: 'success',
+      });
+    } else if ((result as { telegramDelivered?: boolean }).telegramDelivered) {
+      pushToast({
+        title: 'Delivered via Telegram Bot API',
         variant: 'success',
       });
     }
@@ -359,27 +437,51 @@ export function InboxPage() {
               type="button"
               variant="outline"
               size="sm"
-              title="Sync Facebook Page Messenger conversations"
-              disabled={syncMessenger.isPending}
+              title="Sync live Facebook Messenger and Telegram Bot messages"
+              disabled={syncMessenger.isPending || syncTelegram.isPending}
               onClick={async () => {
-                try {
-                  const res = await syncMessenger.mutateAsync();
+                const [fbRes, tgRes] = await Promise.allSettled([
+                  syncMessenger.mutateAsync(),
+                  syncTelegram.mutateAsync(),
+                ]);
+                const summaries: string[] = [];
+                if (fbRes.status === 'fulfilled') {
+                  summaries.push(
+                    `Messenger: ${fbRes.value.syncedConversations} thread(s), ${fbRes.value.importedMessages} new`
+                  );
+                }
+                if (tgRes.status === 'fulfilled') {
+                  summaries.push(
+                    `Telegram (${tgRes.value.botUsername || 'Bot'}): ${tgRes.value.importedMessages} new`
+                  );
+                }
+                if (summaries.length > 0) {
                   pushToast({
-                    title: 'Facebook Page synced',
-                    description: `${res.syncedConversations} thread(s), ${res.importedMessages} new message(s).`,
+                    title: 'Live channels synced',
+                    description: summaries.join(' · '),
                     variant: 'success',
                   });
-                } catch (err) {
+                } else {
+                  const errMsg =
+                    tgRes.status === 'rejected' && tgRes.reason instanceof Error
+                      ? tgRes.reason.message
+                      : fbRes.status === 'rejected' && fbRes.reason instanceof Error
+                      ? fbRes.reason.message
+                      : 'Check channel tokens in Channels.';
                   pushToast({
-                    title: 'Messenger sync failed',
-                    description:
-                      err instanceof Error ? err.message : 'Check Page ID & Page Access Token in Channels.',
+                    title: 'Channel sync failed',
+                    description: errMsg,
                     variant: 'error',
                   });
                 }
               }}
             >
-              <RefreshCw className={cn('h-3.5 w-3.5', syncMessenger.isPending && 'animate-spin')} />
+              <RefreshCw
+                className={cn(
+                  'h-3.5 w-3.5',
+                  (syncMessenger.isPending || syncTelegram.isPending) && 'animate-spin'
+                )}
+              />
               <span className="hidden sm:inline">Sync</span>
             </Button>
           </div>
@@ -558,6 +660,11 @@ export function InboxPage() {
                     Live Messenger Webhook
                   </span>
                 )}
+                {activeConversation.id.startsWith('conv_tg_') && (
+                  <span className="text-xs font-medium text-sky-700 dark:text-sky-400 px-2">
+                    Live Telegram Bot
+                  </span>
+                )}
 
                 {/* Important Star Toggle */}
                 <Button
@@ -630,6 +737,41 @@ export function InboxPage() {
                     ))}
                   </select>
                 </div>
+
+                {/* AI Reply Button (Gated by AI Module) */}
+                <Button
+                  type="button"
+                  variant={aiEnabled ? 'outline' : 'ghost'}
+                  size="sm"
+                  disabled={aiReply.isPending}
+                  title={
+                    aiEnabled
+                      ? aiAutoReply
+                        ? 'Read previous messages and reply with AI in user’s language (Auto-Reply is active)'
+                        : 'Read previous messages and reply with AI in user’s language'
+                      : 'AI is disabled in the AI module. Enable AI Copilot in AI Assistant first.'
+                  }
+                  onClick={() => void handleAiReply()}
+                  className={cn(
+                    'h-8 px-2.5 text-xs font-medium gap-1.5 shrink-0',
+                    aiEnabled
+                      ? 'border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100/80 dark:border-blue-800/70 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50'
+                      : 'border border-slate-200 bg-slate-50 text-slate-400 hover:text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-500'
+                  )}
+                >
+                  {aiReply.isPending && !replyingMsgId ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Bot className="h-3.5 w-3.5" />
+                  )}
+                  <span>{aiReply.isPending && !replyingMsgId ? 'Replying...' : 'AI Reply'}</span>
+                  {aiAutoReply && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                      title="Autonomous Auto-Reply active"
+                    />
+                  )}
+                </Button>
 
                 {/* Transfer Team */}
                 <select
@@ -706,10 +848,11 @@ export function InboxPage() {
 
             {/* Messages Stream */}
             <div className="flex-1 overflow-y-auto p-4 lg:p-5 space-y-4">
-              {activeConversation.messages.map((msg) => {
-                const isAgent = msg.senderType === 'agent';
+              {sortedMessages.map((msg) => {
+                const isAiMessage = msg.senderType === 'ai';
+                const isOutbound = msg.senderType === 'agent' || isAiMessage;
                 const showTranslated = showTranslation[msg.id];
-                const resolvedAvatar = !isAgent
+                const resolvedAvatar = !isOutbound
                   ? msg.senderAvatar || activeContact?.avatarUrl
                   : msg.senderAvatar;
                 return (
@@ -717,21 +860,35 @@ export function InboxPage() {
                     key={msg.id}
                     className={cn(
                       'flex gap-2.5 max-w-2xl',
-                      isAgent ? 'ml-auto flex-row-reverse' : 'mr-auto'
+                      isOutbound ? 'ml-auto flex-row-reverse' : 'mr-auto'
                     )}
                   >
-                    <Avatar
-                      src={resolvedAvatar}
-                      name={msg.senderName}
-                      size="xs"
-                      status={!isAgent && activeIsOnline ? 'online' : undefined}
-                      className="mt-1"
-                    />
-                    <div className={cn('space-y-1', isAgent ? 'items-end flex flex-col' : '')}>
+                    {isAiMessage ? (
+                      <div className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white shadow-sm">
+                        <Bot className="h-3.5 w-3.5" />
+                      </div>
+                    ) : (
+                      <Avatar
+                        src={resolvedAvatar}
+                        name={msg.senderName}
+                        size="xs"
+                        status={!isOutbound && activeIsOnline ? 'online' : undefined}
+                        className="mt-1"
+                      />
+                    )}
+                    <div className={cn('space-y-1', isOutbound ? 'items-end flex flex-col' : '')}>
                       <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-medium text-slate-700 dark:text-slate-300">
                           {msg.senderName}
                         </span>
+                        {isAiMessage && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-medium">
+                              <Sparkles className="h-3 w-3" /> AI
+                            </span>
+                          </>
+                        )}
                         {msg.isInternalNote && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -749,13 +906,17 @@ export function InboxPage() {
                           'rounded-xl px-3.5 py-2.5 text-sm leading-relaxed border',
                           msg.isInternalNote
                             ? 'bg-amber-50 border-amber-200 text-amber-950 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-100'
-                            : isAgent
+                            : isAiMessage
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : isOutbound
                             ? 'bg-blue-600 border-blue-600 text-white'
                             : 'bg-white border-slate-200 text-slate-800 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-100'
                         )}
                       >
                         {msg.content && (
-                          <p>{showTranslated && msg.translatedText ? msg.translatedText : msg.content}</p>
+                          <p className="whitespace-pre-wrap">
+                            {showTranslated && msg.translatedText ? msg.translatedText : msg.content}
+                          </p>
                         )}
                         {msg.attachment && msg.attachment.type === 'image' && msg.attachment.url ? (
                           <a
@@ -780,9 +941,9 @@ export function InboxPage() {
                         ) : null}
                       </div>
 
-                      {/* Message Delivery Status & Translation Toggle */}
+                      {/* Message Delivery Status, Translation & Per-Message AI Reply */}
                       <div className="flex items-center gap-3 text-[11px]">
-                        {isAgent && !msg.isInternalNote && msg.deliveryStatus && (
+                        {isOutbound && !msg.isInternalNote && msg.deliveryStatus && (
                           <span className="inline-flex items-center gap-1 text-slate-400">
                             {msg.deliveryStatus === 'read' ? (
                               <CheckCheck className="h-3 w-3 text-blue-500" />
@@ -806,6 +967,33 @@ export function InboxPage() {
                             {showTranslated ? 'Show original' : 'Translate to English'}
                           </button>
                         )}
+                        {!isOutbound && !msg.isInternalNote && (
+                          <button
+                            type="button"
+                            disabled={aiReply.isPending}
+                            onClick={() => void handleAiReply(msg.id)}
+                            title={
+                              aiEnabled
+                                ? 'Read previous messages and send an AI reply to this message in the user’s language'
+                                : 'Enable AI Copilot in the AI module first'
+                            }
+                            className={cn(
+                              'inline-flex items-center gap-1 font-medium cursor-pointer',
+                              aiEnabled
+                                ? 'text-indigo-600 hover:underline dark:text-indigo-400'
+                                : 'text-slate-400 hover:text-slate-600 dark:text-slate-500'
+                            )}
+                          >
+                            {aiReply.isPending && replyingMsgId === msg.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3 w-3" />
+                            )}
+                            {aiReply.isPending && replyingMsgId === msg.id
+                              ? 'Replying...'
+                              : 'AI Reply'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -814,12 +1002,41 @@ export function InboxPage() {
               <div ref={messagesEndRef} />
             </div>
 
-            {/* AI Reply Suggestions Bar */}
-            {aiSuggestions.length > 0 && (
+            {/* AI Reply Suggestions Bar (when enabled in AI module) */}
+            {aiEnabled && aiSettings?.replySuggestions && (
               <div className="px-3.5 py-2 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 overflow-x-auto">
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 shrink-0">
-                  <Sparkles className="h-3 w-3" /> AI Suggestions:
-                </span>
+                <button
+                  type="button"
+                  disabled={aiSuggest.isPending}
+                  onClick={async () => {
+                    if (!activeConversation) return;
+                    try {
+                      const res = await aiSuggest.mutateAsync(activeConversation.id);
+                      if (res.suggestions.length > 0) {
+                        setGeneratedSuggestions((prev) => ({
+                          ...prev,
+                          [activeConversation.id]: res.suggestions,
+                        }));
+                      }
+                    } catch (err) {
+                      pushToast({
+                        title: 'AI draft failed',
+                        description:
+                          err instanceof Error ? err.message : 'Unable to generate drafts.',
+                        variant: 'error',
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 shrink-0 cursor-pointer"
+                  title="Generate smart AI reply drafts reading previous messages in the user's language"
+                >
+                  {aiSuggest.isPending ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3 w-3" />
+                  )}
+                  {aiSuggest.isPending ? 'Drafting...' : 'AI Suggestions:'}
+                </button>
                 {aiSuggestions.map((sug, i) => (
                   <button
                     key={i}

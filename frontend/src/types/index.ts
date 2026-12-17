@@ -430,3 +430,43 @@ export interface MessengerServerState {
   conversations: Conversation[];
   contacts: Contact[];
 }
+
+export interface TelegramWebhookLogEntry {
+  id: string;
+  kind: 'verification' | 'message' | 'callback_query' | 'echo' | 'sync' | 'rejected';
+  ok: boolean;
+  chatId?: string;
+  senderUsername?: string;
+  summary: string;
+  payloadSnippet?: string;
+  timestamp: string;
+}
+
+export interface TelegramServerConfig {
+  callbackPath: string;
+  publicBaseUrl?: string | null;
+  botUsername: string;
+  botDisplayName: string;
+  botId: string;
+  autoAssignTeam: string;
+  mode: 'polling' | 'webhook';
+  webhookUrl: string;
+  hasBotToken: boolean;
+  botTokenMasked: string;
+  botTokenFromEnv: boolean;
+  hasWebhookSecret: boolean;
+  webhookSecretMasked: string;
+  webhookSecretFromEnv: boolean;
+  verifiedAt: string | null;
+  lastEventAt: string | null;
+  disconnected: boolean;
+}
+
+export interface TelegramServerState {
+  channel: ChannelAccount | null;
+  config: TelegramServerConfig;
+  events: TelegramWebhookLogEntry[];
+  conversations: Conversation[];
+  contacts: Contact[];
+}
+

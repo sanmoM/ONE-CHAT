@@ -361,3 +361,15 @@ export interface MessengerWebhookLogEntry {
   payloadSnippet?: string;
   timestamp: string;
 }
+
+export interface TelegramWebhookLogEntry {
+  id: string;
+  kind: 'verification' | 'message' | 'callback_query' | 'echo' | 'sync' | 'rejected';
+  ok: boolean;
+  chatId?: string;
+  senderUsername?: string;
+  summary: string;
+  payloadSnippet?: string;
+  timestamp: string;
+}
+

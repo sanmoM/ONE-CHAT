@@ -25,6 +25,7 @@ import {
   PaymentTransaction,
   SubscriptionState,
   Team,
+  TelegramServerState,
   WebhookEndpointConfig,
   Workspace,
 } from '@/types';
@@ -260,6 +261,88 @@ async function fetchMessengerStateSafe(): Promise<MessengerServerState | null> {
   }
 }
 
+export const telegramApi = {
+  getState: (): Promise<TelegramServerState> =>
+    serverClient.get<TelegramServerState>('/api/telegram/state').then((r) => r.data),
+  saveConfig: (payload: {
+    botUsername?: string;
+    autoAssignTeam?: string;
+    botToken?: string;
+    webhookSecret?: string;
+    clearBotToken?: boolean;
+    disconnected?: boolean;
+  }) => serverClient.put<TelegramServerState>('/api/telegram/config', payload).then((r) => r.data),
+  testBot: () =>
+    serverClient.post<{ ok: boolean; message: string }>('/api/telegram/test-bot').then((r) => r.data),
+  syncMessages: () =>
+    serverClient
+      .post<{
+        ok: boolean;
+        botUsername: string;
+        botDisplayName: string;
+        botId: string;
+        mode: 'polling' | 'webhook';
+        webhookUrl: string;
+        importedMessages: number;
+        error?: string;
+        state: TelegramServerState;
+      }>('/api/telegram/sync', {}, { timeout: 25000 })
+      .then((r) => r.data),
+  setWebhook: (publicUrl?: string) =>
+    serverClient
+      .post<{ ok: boolean; webhookUrl?: string; message: string }>('/api/telegram/set-webhook', {
+        publicUrl,
+      })
+      .then((r) => r.data),
+  enablePolling: () =>
+    serverClient
+      .post<{ ok: boolean; importedMessages: number; message?: string }>(
+        '/api/telegram/enable-polling'
+      )
+      .then((r) => r.data),
+  clearEvents: () => serverClient.delete<{ ok: boolean }>('/api/telegram/events').then((r) => r.data),
+  replyConversation: (
+    conversationId: string,
+    payload: {
+      content: string;
+      senderName: string;
+      senderAvatar?: string;
+      isInternalNote?: boolean;
+    }
+  ) =>
+    serverClient
+      .post<{
+        conversation: Conversation;
+        telegramDelivered: boolean;
+        telegramMessageId?: string;
+        warning?: string;
+      }>(`/api/telegram/conversations/${conversationId}/reply`, payload)
+      .then((r) => r.data),
+  updateConversationMeta: (
+    conversationId: string,
+    payload: {
+      status?: ConversationStatus;
+      priority?: Conversation['priority'];
+      important?: boolean;
+      isSpam?: boolean;
+      assignedAgentId?: string | null;
+      assignedTeam?: string;
+      tags?: string[];
+    }
+  ) =>
+    serverClient
+      .patch<Conversation>(`/api/telegram/conversations/${conversationId}`, payload)
+      .then((r) => r.data),
+};
+
+async function fetchTelegramStateSafe(): Promise<TelegramServerState | null> {
+  try {
+    return await telegramApi.getState();
+  } catch {
+    return null;
+  }
+}
+
 export interface CreateChannelPayload {
   type: ChannelType;
   name: string;
@@ -311,10 +394,16 @@ export interface ConnectMetaSuitePayload {
 
 export const channelApi = {
   list: async () => {
-    const base = await httpClient.get<ChannelAccount[]>('/channels').then((r) => r.data);
-    const ms = await fetchMessengerStateSafe();
-    const withoutDuplicateFb = base.filter((c) => c.type !== 'facebook');
-    return ms?.channel ? [ms.channel, ...withoutDuplicateFb] : base;
+    const [base, ms, tg] = await Promise.all([
+      httpClient.get<ChannelAccount[]>('/channels').then((r) => r.data),
+      fetchMessengerStateSafe(),
+      fetchTelegramStateSafe(),
+    ]);
+    const rest = base.filter((c) => c.type !== 'facebook' && c.type !== 'telegram');
+    const live: ChannelAccount[] = [];
+    if (ms?.channel) live.push(ms.channel);
+    if (tg?.channel) live.push(tg.channel);
+    return [...live, ...rest];
   },
   create: async (payload: CreateChannelPayload) => {
     if (payload.type === 'facebook') {
@@ -326,6 +415,14 @@ export const channelApi = {
         disconnected: false,
       });
       if (ms.channel) return ms.channel;
+    }
+    if (payload.type === 'telegram') {
+      const tg = await telegramApi.saveConfig({
+        botUsername: payload.platformIdValue || payload.handle || '',
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected: false,
+      });
+      if (tg.channel) return tg.channel;
     }
     return httpClient.post<ChannelAccount>('/channels', payload).then((r) => r.data);
   },
@@ -344,6 +441,19 @@ export const channelApi = {
       });
       if (ms.channel) return ms.channel;
     }
+    if (payload.id === 'ch_tg_live') {
+      const tg = await telegramApi.saveConfig({
+        botUsername: payload.platformIdValue || payload.handle,
+        autoAssignTeam: payload.autoAssignTeam,
+        disconnected:
+          payload.status === 'disconnected'
+            ? true
+            : payload.status === 'connected'
+            ? false
+            : undefined,
+      });
+      if (tg.channel) return tg.channel;
+    }
     return httpClient.patch<ChannelAccount>(`/channels/${payload.id}`, payload).then((r) => r.data);
   },
   verifyWebhook: async (id: string) => {
@@ -356,6 +466,18 @@ export const channelApi = {
       return {
         ok: res.ok,
         channel: ms.channel,
+        message: res.message,
+      };
+    }
+    if (id === 'ch_tg_live') {
+      const res = await telegramApi.testBot();
+      const tg = await telegramApi.getState();
+      if (!tg.channel) {
+        throw new ApiError('Configure your Telegram Bot token first.', 400);
+      }
+      return {
+        ok: res.ok,
+        channel: tg.channel,
         message: res.message,
       };
     }
@@ -390,7 +512,10 @@ export const inboxApi = {
     const base = await httpClient.get<Conversation[]>('/inbox/conversations').then((r) => r.data);
     const ms = await fetchMessengerStateSafe();
     const liveFb = ms?.conversations ?? [];
-    return [...liveFb, ...base.filter((c) => c.channel !== 'facebook')];
+    const merged = [...liveFb, ...base.filter((c) => c.channel !== 'facebook')];
+    return merged.sort(
+      (a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
+    );
   },
   sendMessage: async (payload: {
     conversationId: string;
@@ -399,7 +524,9 @@ export const inboxApi = {
     senderAvatar?: string;
     isInternalNote?: boolean;
     attachment?: Message['attachment'];
-  }): Promise<Conversation & { metaWarning?: string; metaDelivered?: boolean }> => {
+  }): Promise<
+    Conversation & { metaWarning?: string; metaDelivered?: boolean; telegramDelivered?: boolean }
+  > => {
     if (payload.conversationId.startsWith('conv_fb_')) {
       const res = await messengerApi.replyConversation(payload.conversationId, {
         content: payload.content,
@@ -411,6 +538,19 @@ export const inboxApi = {
         ...res.conversation,
         metaWarning: res.warning,
         metaDelivered: res.metaDelivered,
+      };
+    }
+    if (payload.conversationId.startsWith('conv_tg_')) {
+      const res = await telegramApi.replyConversation(payload.conversationId, {
+        content: payload.content,
+        senderName: payload.senderName,
+        senderAvatar: payload.senderAvatar,
+        isInternalNote: payload.isInternalNote,
+      });
+      return {
+        ...res.conversation,
+        metaWarning: res.warning,
+        telegramDelivered: res.telegramDelivered,
       };
     }
     return httpClient
@@ -431,6 +571,10 @@ export const inboxApi = {
       const { conversationId, ...rest } = payload;
       return messengerApi.updateConversationMeta(conversationId, rest);
     }
+    if (payload.conversationId.startsWith('conv_tg_')) {
+      const { conversationId, ...rest } = payload;
+      return telegramApi.updateConversationMeta(conversationId, rest);
+    }
     return httpClient
       .patch<Conversation>(`/inbox/conversations/${payload.conversationId}`, payload)
       .then((r) => r.data);
@@ -442,7 +586,13 @@ export const contactApi = {
     const base = await httpClient.get<Contact[]>('/contacts').then((r) => r.data);
     const ms = await fetchMessengerStateSafe();
     const liveContacts = ms?.contacts ?? [];
-    return [...liveContacts, ...base];
+    const map = new Map<string, Contact>();
+    for (const c of [...liveContacts, ...base]) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime()
+    );
   },
   create: (payload: {
     name: string;
@@ -511,6 +661,34 @@ export const aiApi = {
     httpClient.post<AiKnowledgeItem>('/ai/knowledge', item).then((r) => r.data),
   deleteKnowledge: (id: string) =>
     httpClient.delete(`/ai/knowledge/${id}`).then(() => undefined),
+  replyConversation: (payload: { conversationId: string; targetMessageId?: string }) =>
+    httpClient
+      .post<{
+        conversation: Conversation;
+        message?: Message;
+        delivered?: boolean;
+        warning?: string;
+      }>(
+        `/ai/conversations/${payload.conversationId}/reply`,
+        { targetMessageId: payload.targetMessageId },
+        { timeout: 65000 }
+      )
+      .then((r) => r.data),
+  suggestReplies: (conversationId: string) =>
+    httpClient
+      .post<{ suggestions: string[] }>(
+        `/ai/conversations/${conversationId}/suggestions`,
+        {},
+        { timeout: 65000 }
+      )
+      .then((r) => r.data),
+  runSandbox: (payload: {
+    conversationId: string;
+    task: 'summary' | 'reply' | 'translate' | 'sentiment' | 'intent';
+  }) =>
+    httpClient
+      .post<{ output: string }>('/ai/sandbox', payload, { timeout: 65000 })
+      .then((r) => r.data),
 };
 
 export const automationApi = {
