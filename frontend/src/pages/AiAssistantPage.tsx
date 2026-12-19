@@ -23,6 +23,7 @@ import {
 } from 'recharts';
 import {
   useAddKnowledgeMutation,
+  useAiBrainQuery,
   useAiBundleQuery,
   useAiSandboxMutation,
   useConversationsQuery,
@@ -31,6 +32,7 @@ import {
   useUpdateAiSettingsMutation,
 } from '@/hooks/useQueries';
 import { useAppStore } from '@/store/useAppStore';
+import { AiBrainTab } from '@/components/shared/AiBrainTab';
 import { Button } from '@/components/ui/button';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { StatusIndicator } from '@/components/ui/status-indicator';
@@ -40,6 +42,7 @@ import { formatRelativeTime } from '@/lib/utils';
 
 export function AiAssistantPage() {
   const { data: aiData } = useAiBundleQuery();
+  const { data: brainData } = useAiBrainQuery();
   const { data: conversations = [] } = useConversationsQuery();
   const { data: teams = [] } = useTeamsQuery();
   const updateSettings = useUpdateAiSettingsMutation();
@@ -48,7 +51,7 @@ export function AiAssistantPage() {
   const runAiSandbox = useAiSandboxMutation();
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'settings' | 'sandbox'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'brain' | 'settings' | 'sandbox'>('dashboard');
   const [selectedConvId, setSelectedConvId] = useState('');
   const [sandboxTask, setSandboxTask] = useState<
     'summary' | 'reply' | 'translate' | 'sentiment' | 'intent'
@@ -134,10 +137,16 @@ export function AiAssistantPage() {
         onChange={setActiveTab}
         tabs={[
           { id: 'dashboard', label: 'AI Dashboard & Credits' },
+          {
+            id: 'brain',
+            label: `AI Brain & User DB (${(brainData?.entries.length ?? 0) + (brainData?.userProfiles.length ?? 0)})`,
+          },
           { id: 'settings', label: 'AI Settings & Handoff' },
           { id: 'sandbox', label: `Copilot Sandbox & Knowledge (${knowledge.length})` },
         ]}
       />
+
+      {activeTab === 'brain' && <AiBrainTab />}
 
       {activeTab === 'dashboard' && (
         <div className="space-y-5">
@@ -382,6 +391,26 @@ export function AiAssistantPage() {
                       updateSettings.mutate({ ...settings, autoReplyEnabled });
                       pushToast({
                         title: `Auto-reply ${autoReplyEnabled ? 'enabled' : 'disabled'}`,
+                      });
+                    }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                      Auto-Collect Name, Mobile & Email
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Politely ask chatting users for missing details and save them to the AI Brain User Database (never using * in replies)
+                    </p>
+                  </div>
+                  <Switch
+                    checked={settings.collectLeadInfo !== false}
+                    onCheckedChange={(collectLeadInfo) => {
+                      updateSettings.mutate({ ...settings, collectLeadInfo });
+                      pushToast({
+                        title: `Lead info collection ${collectLeadInfo ? 'enabled' : 'paused'}`,
                       });
                     }}
                   />

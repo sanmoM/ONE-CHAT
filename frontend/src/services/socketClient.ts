@@ -12,7 +12,7 @@ export interface ServerToClientEvents {
   'workflow:executed': (payload: { workflowId: string }) => void;
   'messenger:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'telegram:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
-  'ai:updated': (payload: { enabled?: boolean; kind?: string }) => void;
+  'ai:updated': (payload: { enabled?: boolean; autoReplyEnabled?: boolean; kind?: string }) => void;
   'ngrok:status': (payload: { active: boolean; url: string | null }) => void;
   'notification:new': (payload: {
     id: string;
@@ -136,6 +136,8 @@ export function connectWorkspaceSocket(
 
   const handleAiUpdated = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.ai });
+    queryClient.invalidateQueries({ queryKey: queryKeys.aiBrain });
+    queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
   };
 
   socket.on('connect', handleConnect);

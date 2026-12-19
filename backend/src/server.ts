@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import cors from 'cors';
@@ -21,8 +22,17 @@ import { registerTelegramRoutes } from './routes/telegram';
 import workspacesRouter from './routes/workspaces';
 import { getNgrokStatus, initNgrokFromEnv, stopNgrokTunnel } from './services/ngrokTunnel';
 
-dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
+const backendEnvPath = path.resolve(__dirname, '..', '.env');
+dotenv.config({ path: backendEnvPath });
 dotenv.config();
+if (fs.existsSync(backendEnvPath)) {
+  const parsedEnv = dotenv.parse(fs.readFileSync(backendEnvPath, 'utf8'));
+  for (const [key, value] of Object.entries(parsedEnv)) {
+    if (value && value.trim().length > 0) {
+      process.env[key] = value.trim();
+    }
+  }
+}
 
 const PORT = Number(process.env.PORT) || 4000;
 

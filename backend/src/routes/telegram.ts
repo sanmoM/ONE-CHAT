@@ -238,12 +238,15 @@ interface TelegramUpdatePayload {
   };
 }
 
+const syncedTelegramWorkspacesOnce = new Set<string>();
+
 async function processTelegramUpdate(
   workspaceId: string,
   cfg: StoredTelegramConfig,
   botToken: string,
   update: TelegramUpdatePayload,
-  io: SocketIOServer
+  io: SocketIOServer,
+  opts: { skipAgeCheck?: boolean } = {}
 ): Promise<{ imported: boolean; kind?: 'message' | 'callback_query' }> {
   const nowIso = new Date().toISOString();
 
@@ -317,6 +320,7 @@ async function processTelegramUpdate(
       messageId: mid,
       createdAtIso: nowIso,
       io,
+      skipAgeCheck: opts.skipAgeCheck,
     });
     return { imported: true, kind: 'callback_query' };
   }
@@ -445,6 +449,7 @@ async function processTelegramUpdate(
     messageId: mid,
     createdAtIso: createdAt,
     io,
+    skipAgeCheck: opts.skipAgeCheck,
   });
 
   return { imported: true, kind: 'message' };
@@ -616,13 +621,17 @@ async function syncTelegramBot(
 
     const updates = Array.isArray(json.result) ? json.result : [];
     const refreshedCfg = await dataStore.getTelegramConfig(workspaceId);
+    const hasSyncedBefore = syncedTelegramWorkspacesOnce.has(workspaceId);
     for (const upd of updates) {
       if (typeof upd.update_id === 'number' && upd.update_id > maxUpdateId) {
         maxUpdateId = upd.update_id;
       }
-      const res = await processTelegramUpdate(workspaceId, refreshedCfg, botToken, upd, io);
+      const res = await processTelegramUpdate(workspaceId, refreshedCfg, botToken, upd, io, {
+        skipAgeCheck: hasSyncedBefore,
+      });
       if (res.imported) importedMessages += 1;
     }
+    syncedTelegramWorkspacesOnce.add(workspaceId);
 
     await dataStore.updateTelegramConfig(workspaceId, {
       lastUpdateId: maxUpdateId,
@@ -723,7 +732,9 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
     }
 
     const botToken = getActiveBotToken(cfg);
-    const result = await processTelegramUpdate(targetWorkspaceId, cfg, botToken, update, io);
+    const result = await processTelegramUpdate(targetWorkspaceId, cfg, botToken, update, io, {
+      skipAgeCheck: true,
+    });
     await dataStore.updateTelegramConfig(targetWorkspaceId, {
       lastUpdateId: Math.max(cfg.lastUpdateId || 0, update.update_id),
       verifiedAt: cfg.verifiedAt || nowIso,

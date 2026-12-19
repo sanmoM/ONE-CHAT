@@ -37,6 +37,7 @@ export const queryKeys = {
   workflows: ['workflows'] as const,
   executions: ['workflow-executions'] as const,
   ai: ['ai'] as const,
+  aiBrain: ['ai-brain'] as const,
   billingAudit: ['billing-audit'] as const,
   settingsDeveloper: ['settings-developer'] as const,
   sessions: ['sessions'] as const,
@@ -418,6 +419,20 @@ export function useUpdateAiSettingsMutation() {
   });
 }
 
+export function useToggleAiAutoReplyMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.toggleAutoReply,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.ai });
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.dashboard });
+    },
+  });
+}
+
 export function useAddKnowledgeMutation() {
   const qc = useQueryClient();
   return useMutation({
@@ -461,6 +476,58 @@ export function useAiSandboxMutation() {
   return useMutation({
     mutationFn: aiApi.runSandbox,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ai }),
+  });
+}
+
+export function useAiBrainQuery(contactId?: string) {
+  return useQuery({
+    queryKey: contactId ? ([...queryKeys.aiBrain, contactId] as const) : queryKeys.aiBrain,
+    queryFn: () => aiApi.getBrain(contactId),
+    refetchInterval: 15_000,
+  });
+}
+
+export function useCreateBrainEntryMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.createBrainEntry,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiBrain }),
+  });
+}
+
+export function useUpdateBrainEntryMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.updateBrainEntry,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiBrain }),
+  });
+}
+
+export function useDeleteBrainEntryMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.deleteBrainEntry,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiBrain }),
+  });
+}
+
+export function useUpsertBrainUserMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.upsertBrainUser,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.aiBrain });
+      qc.invalidateQueries({ queryKey: queryKeys.contacts });
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
+    },
+  });
+}
+
+export function useDeleteBrainUserMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.deleteBrainUser,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiBrain }),
   });
 }
 

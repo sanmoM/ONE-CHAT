@@ -493,6 +493,7 @@ async function syncFacebookPageMessenger(
             messageId: mid,
             createdAtIso: createdAt,
             io,
+            skipAgeCheck: hasSyncedBefore,
           });
         }
       }
@@ -794,6 +795,7 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
               messageId: mid,
               createdAtIso: eventIso,
               io,
+              skipAgeCheck: true,
             });
           }
         } else if (ev?.postback) {
@@ -844,6 +846,14 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
           });
           io.emit('message:created', { conversationId: conv.id, messageId: msgId });
           io.emit('messenger:webhook', { kind: 'postback', ok: true, timestamp: nowIso });
+          void maybeTriggerAutoAiReply({
+            workspaceId: targetWorkspaceId,
+            conversationId: conv.id,
+            messageId: msgId,
+            createdAtIso: eventIso,
+            io,
+            skipAgeCheck: true,
+          });
         } else if (ev?.delivery) {
           if (senderId) {
             const convId = await dataStore.updateMessengerDeliveryStatus(

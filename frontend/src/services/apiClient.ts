@@ -3,9 +3,12 @@ import { useAppStore } from '@/store/useAppStore';
 import {
   ActiveSession,
   Agent,
+  AiBrainEntry,
+  AiBrainEntryKind,
   AiKnowledgeItem,
   AiSettings,
   AiUsageMetrics,
+  AiUserProfile,
   ApiKeyRecord,
   AuditLogEntry,
   AutomationExecution,
@@ -657,6 +660,17 @@ export const aiApi = {
       .then((r) => r.data),
   updateSettings: (settings: AiSettings) =>
     httpClient.put<AiSettings>('/ai/settings', settings).then((r) => r.data),
+  toggleAutoReply: (payload: { enabled: boolean; activeConversationId?: string }) =>
+    httpClient
+      .post<{
+        settings: AiSettings;
+        replied: boolean;
+        conversation?: Conversation;
+        message?: Message;
+        delivered?: boolean;
+        warning?: string;
+      }>('/ai/auto-reply', payload, { timeout: 65000 })
+      .then((r) => r.data),
   addKnowledge: (item: Omit<AiKnowledgeItem, 'id' | 'updatedAt'>) =>
     httpClient.post<AiKnowledgeItem>('/ai/knowledge', item).then((r) => r.data),
   deleteKnowledge: (id: string) =>
@@ -689,6 +703,56 @@ export const aiApi = {
     httpClient
       .post<{ output: string }>('/ai/sandbox', payload, { timeout: 65000 })
       .then((r) => r.data),
+  getBrain: (contactId?: string) =>
+    httpClient
+      .get<{ entries: AiBrainEntry[]; userProfiles: AiUserProfile[] }>('/ai/brain', {
+        params: contactId ? { contactId } : undefined,
+      })
+      .then((r) => r.data),
+  createBrainEntry: (payload: {
+    scope: 'global' | 'user';
+    contactId?: string;
+    contactName?: string;
+    kind: AiBrainEntryKind;
+    title: string;
+    content: string;
+    language?: string;
+    active?: boolean;
+  }) => httpClient.post<AiBrainEntry>('/ai/brain/entries', payload).then((r) => r.data),
+  updateBrainEntry: (payload: {
+    id: string;
+    scope?: 'global' | 'user';
+    contactId?: string;
+    contactName?: string;
+    kind?: AiBrainEntryKind;
+    title?: string;
+    content?: string;
+    language?: string;
+    active?: boolean;
+  }) => {
+    const { id, ...patch } = payload;
+    return httpClient.patch<AiBrainEntry>(`/ai/brain/entries/${id}`, patch).then((r) => r.data);
+  },
+  deleteBrainEntry: (id: string) =>
+    httpClient.delete(`/ai/brain/entries/${id}`).then(() => undefined),
+  upsertBrainUser: (payload: {
+    contactId: string;
+    collectedName?: string;
+    collectedPhone?: string;
+    collectedEmail?: string;
+    summaryNotes?: string;
+    channel?: AiUserProfile['channel'];
+    conversationId?: string;
+  }) => {
+    const { contactId, ...body } = payload;
+    return httpClient
+      .put<AiUserProfile>(`/ai/brain/users/${encodeURIComponent(contactId)}`, body)
+      .then((r) => r.data);
+  },
+  deleteBrainUser: (contactId: string) =>
+    httpClient
+      .delete(`/ai/brain/users/${encodeURIComponent(contactId)}`)
+      .then(() => undefined),
 };
 
 export const automationApi = {

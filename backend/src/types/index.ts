@@ -205,6 +205,35 @@ export interface AiKnowledgeItem {
   updatedAt: string;
 }
 
+export type AiBrainEntryKind = 'brain_fact' | 'human_message' | 'instruction';
+
+export interface AiBrainEntry {
+  id: string;
+  scope: 'global' | 'user';
+  contactId?: string;
+  contactName?: string;
+  kind: AiBrainEntryKind;
+  title: string;
+  content: string;
+  language: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface AiUserProfile {
+  id: string;
+  contactId: string;
+  conversationId?: string;
+  channel: ChannelType;
+  collectedName: string;
+  collectedPhone: string;
+  collectedEmail: string;
+  summaryNotes: string;
+  sourceMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AiSettings {
   enabled: boolean;
   tone: 'Professional' | 'Friendly' | 'Concise';
@@ -219,6 +248,7 @@ export interface AiSettings {
   handoffKeywords: string[];
   handoffTeam: string;
   confidenceThreshold: number;
+  collectLeadInfo?: boolean;
 }
 
 export interface AiUsageMetrics {

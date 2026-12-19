@@ -36,6 +36,7 @@ import {
   useSyncMessengerMessagesMutation,
   useSyncTelegramMessagesMutation,
   useTeamsQuery,
+  useToggleAiAutoReplyMutation,
   useUpdateContactTagsMutation,
   useUpdateConversationMutation,
 } from '@/hooks/useQueries';
@@ -85,10 +86,11 @@ export function InboxPage() {
   const { data: contacts = [] } = useContactsQuery();
   const { data: agents = [] } = useAgentsQuery();
   const { data: teams = [] } = useTeamsQuery();
-  const { data: aiData } = useAiBundleQuery();
+  const { data: aiData, isLoading: isAiLoading } = useAiBundleQuery();
 
   const sendMessage = useSendMessageMutation();
   const aiReply = useAiReplyMutation();
+  const toggleAiAutoReply = useToggleAiAutoReplyMutation();
   const aiSuggest = useAiSuggestionsMutation();
   const updateConversation = useUpdateConversationMutation();
   const addNote = useAddContactNoteMutation();
@@ -97,7 +99,7 @@ export function InboxPage() {
   const syncTelegram = useSyncTelegramMessagesMutation();
 
   const aiSettings = aiData?.settings;
-  const aiEnabled = Boolean(aiSettings?.enabled);
+  const aiEnabled = aiSettings ? Boolean(aiSettings.enabled) : isAiLoading;
   const aiAutoReply = Boolean(aiSettings?.enabled && aiSettings?.autoReplyEnabled);
 
   const [category, setCategory] = useState<InboxCategory>('all');
@@ -253,6 +255,44 @@ export function InboxPage() {
       });
     } finally {
       setReplyingMsgId(null);
+    }
+  };
+
+  const handleToggleAutoReply = async () => {
+    const nextEnabled = !aiAutoReply;
+    try {
+      const res = await toggleAiAutoReply.mutateAsync({
+        enabled: nextEnabled,
+        activeConversationId: activeConversation?.id,
+      });
+      if (nextEnabled) {
+        if (res.warning) {
+          pushToast({
+            title: 'AI Reply Auto-Mode ON (with delivery note)',
+            description: res.warning,
+            variant: 'error',
+          });
+        } else {
+          pushToast({
+            title: 'AI Reply Auto-Mode ON',
+            description: res.replied
+              ? 'Replied to pending message. All incoming messages will now be answered automatically.'
+              : 'All incoming messages will now be read and replied to automatically in the user’s language.',
+            variant: 'success',
+          });
+        }
+      } else {
+        pushToast({
+          title: 'AI Reply Auto-Mode OFF',
+          description: 'Automatic replies paused. Click AI Reply anytime to turn automation back on.',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Unable to update AI Reply mode',
+        description: err instanceof Error ? err.message : 'Failed to toggle AI Auto-Reply.',
+        variant: 'error',
+      });
     }
   };
 
@@ -738,39 +778,48 @@ export function InboxPage() {
                   </select>
                 </div>
 
-                {/* AI Reply Button (Gated by AI Module) */}
+                {/* AI Reply Persistent Auto-Reply Automation Switch */}
                 <Button
                   type="button"
-                  variant={aiEnabled ? 'outline' : 'ghost'}
+                  variant="outline"
                   size="sm"
-                  disabled={aiReply.isPending}
+                  disabled={toggleAiAutoReply.isPending}
+                  aria-pressed={aiAutoReply}
                   title={
-                    aiEnabled
-                      ? aiAutoReply
-                        ? 'Read previous messages and reply with AI in user’s language (Auto-Reply is active)'
-                        : 'Read previous messages and reply with AI in user’s language'
-                      : 'AI is disabled in the AI module. Enable AI Copilot in AI Assistant first.'
+                    aiAutoReply
+                      ? 'AI Reply Auto-Mode is ALWAYS ON — automatically reads and replies to all incoming messages. Click to pause.'
+                      : 'Click once to turn AI Reply Auto-Mode ON — AI will automatically read and reply to all incoming messages.'
                   }
-                  onClick={() => void handleAiReply()}
+                  onClick={() => void handleToggleAutoReply()}
                   className={cn(
-                    'h-8 px-2.5 text-xs font-medium gap-1.5 shrink-0',
-                    aiEnabled
-                      ? 'border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100/80 dark:border-blue-800/70 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50'
-                      : 'border border-slate-200 bg-slate-50 text-slate-400 hover:text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-500'
+                    'h-8 px-2.5 text-xs font-medium gap-1.5 shrink-0 transition-colors',
+                    aiAutoReply
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/60'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/70 hover:text-blue-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-700 dark:hover:bg-blue-950/40'
                   )}
                 >
-                  {aiReply.isPending && !replyingMsgId ? (
+                  {toggleAiAutoReply.isPending ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Bot className="h-3.5 w-3.5" />
                   )}
-                  <span>{aiReply.isPending && !replyingMsgId ? 'Replying...' : 'AI Reply'}</span>
-                  {aiAutoReply && (
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-emerald-500"
-                      title="Autonomous Auto-Reply active"
-                    />
-                  )}
+                  <span>
+                    {toggleAiAutoReply.isPending
+                      ? aiAutoReply
+                        ? 'Pausing...'
+                        : 'Enabling...'
+                      : aiAutoReply
+                      ? 'AI Reply · ON'
+                      : 'AI Reply · OFF'}
+                  </span>
+                  <span
+                    className={cn(
+                      'h-2 w-2 rounded-full',
+                      aiAutoReply
+                        ? 'bg-emerald-500 animate-pulse'
+                        : 'bg-slate-300 dark:bg-slate-600'
+                    )}
+                  />
                 </Button>
 
                 {/* Transfer Team */}
@@ -1234,9 +1283,15 @@ export function InboxPage() {
                   <div className="col-span-2">
                     <p className="text-slate-400">Email & Phone</p>
                     <p className="mt-0.5 text-slate-700 dark:text-slate-300 truncate">
-                      {activeContact.email}
+                      {activeContact.email &&
+                      !activeContact.email.endsWith('@telegram.local') &&
+                      !activeContact.email.endsWith('@messenger.local')
+                        ? activeContact.email
+                        : 'Email not collected yet'}
                     </p>
-                    <p className="text-slate-500 font-mono text-[11px]">{activeContact.phone}</p>
+                    <p className="text-slate-500 font-mono text-[11px]">
+                      {activeContact.phone || 'Mobile not collected yet'}
+                    </p>
                   </div>
                 </div>
               </div>

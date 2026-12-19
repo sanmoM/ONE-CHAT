@@ -252,6 +252,7 @@ const AiSettingsSchema = new Schema(
     handoffKeywords: [{ type: String }],
     handoffTeam: { type: String, default: 'Customer Operations' },
     confidenceThreshold: { type: Number, default: 0.8 },
+    collectLeadInfo: { type: Boolean, default: true },
   },
   { timestamps: true }
 );
@@ -267,6 +268,46 @@ const AiKnowledgeSchema = new Schema(
   },
   { timestamps: true }
 );
+
+const AiBrainEntrySchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    scope: { type: String, enum: ['global', 'user'], default: 'global', index: true },
+    contactId: { type: String, default: '', index: true },
+    contactName: { type: String, default: '' },
+    kind: {
+      type: String,
+      enum: ['brain_fact', 'human_message', 'instruction'],
+      default: 'brain_fact',
+    },
+    title: { type: String, required: true },
+    content: { type: String, required: true },
+    language: { type: String, default: 'Auto' },
+    active: { type: Boolean, default: true },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+
+const AiUserProfileSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    contactId: { type: String, required: true, index: true },
+    conversationId: { type: String, default: '' },
+    channel: { type: String, required: true, default: 'webchat' },
+    collectedName: { type: String, default: '' },
+    collectedPhone: { type: String, default: '' },
+    collectedEmail: { type: String, default: '' },
+    summaryNotes: { type: String, default: '' },
+    sourceMessage: { type: String, default: '' },
+    createdAt: { type: String, required: true },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+AiUserProfileSchema.index({ workspaceId: 1, contactId: 1 }, { unique: true });
 
 const AiUsageSchema = new Schema(
   {
@@ -493,6 +534,10 @@ export const AiSettingsModel =
   mongoose.models.AiSettings || mongoose.model('AiSettings', AiSettingsSchema);
 export const AiKnowledgeModel =
   mongoose.models.AiKnowledge || mongoose.model('AiKnowledge', AiKnowledgeSchema);
+export const AiBrainEntryModel =
+  mongoose.models.AiBrainEntry || mongoose.model('AiBrainEntry', AiBrainEntrySchema);
+export const AiUserProfileModel =
+  mongoose.models.AiUserProfile || mongoose.model('AiUserProfile', AiUserProfileSchema);
 export const AiUsageModel = mongoose.models.AiUsage || mongoose.model('AiUsage', AiUsageSchema);
 export const SubscriptionModel =
   mongoose.models.Subscription || mongoose.model('Subscription', SubscriptionSchema);

@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import { isMongoConnected } from '../db';
 import {
   AgentModel,
+  AiBrainEntryModel,
   AiKnowledgeModel,
   AiSettingsModel,
   AiUsageModel,
+  AiUserProfileModel,
   ApiKeyModel,
   AuditLogModel,
   ChannelModel,
@@ -31,9 +33,11 @@ import { sha256Hex } from '../utils/crypto';
 import type {
   ActiveSession,
   Agent,
+  AiBrainEntry,
   AiKnowledgeItem,
   AiSettings,
   AiUsageMetrics,
+  AiUserProfile,
   ApiKeyRecord,
   AuditLogEntry,
   AutomationExecution,
@@ -53,7 +57,7 @@ import type {
   Workspace,
 } from '../types';
 const DEFAULT_AI_SETTINGS: AiSettings = {
-  enabled: false,
+  enabled: true,
   tone: 'Professional',
   replySuggestions: true,
   autoReplyEnabled: false,
@@ -66,7 +70,50 @@ const DEFAULT_AI_SETTINGS: AiSettings = {
   handoffKeywords: [],
   handoffTeam: 'Customer Operations',
   confidenceThreshold: 0.85,
+  collectLeadInfo: true,
 };
+
+function createDefaultHumanBrainEntries(workspaceId: string): Array<AiBrainEntry & { workspaceId: string }> {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: `br_hum_greet_${workspaceId}`,
+      workspaceId,
+      scope: 'global',
+      kind: 'human_message',
+      title: 'Warm Human Greeting (Bengali / Banglish)',
+      content:
+        'হ্যালো ভাই, কেমন আছেন? আপনার মেসেজের জন্য ধন্যবাদ। বলুন, আপনাকে কীভাবে সাহায্য করতে পারি?',
+      language: 'Bengali',
+      active: true,
+      updatedAt: now,
+    },
+    {
+      id: `br_hum_followup_${workspaceId}`,
+      workspaceId,
+      scope: 'global',
+      kind: 'human_message',
+      title: 'Polite Lead Info Request (Bengali)',
+      content:
+        'আপনার সুবিধার জন্য এবং দ্রুত যোগাযোগ করার জন্য আপনার পুরো নাম, মোবাইল নম্বর আর ইমেইল অ্যাড্রেসটা একটু দিবেন প্লিজ?',
+      language: 'Bengali',
+      active: true,
+      updatedAt: now,
+    },
+    {
+      id: `br_hum_en_${workspaceId}`,
+      workspaceId,
+      scope: 'global',
+      kind: 'human_message',
+      title: 'Friendly Human Check-in & Info Ask (English)',
+      content:
+        'Hi there! Happy to help you with that. So our team can follow up quickly, could you share your name, mobile number, and email?',
+      language: 'English',
+      active: true,
+      updatedAt: now,
+    },
+  ];
+}
 
 const DEFAULT_AI_USAGE: AiUsageMetrics = {
   creditsUsed: 0,
@@ -200,6 +247,8 @@ const mem = {
   workflows: [] as Array<AutomationWorkflow & { workspaceId: string }>,
   executions: [] as Array<AutomationExecution & { workspaceId: string }>,
   aiKnowledge: [] as Array<AiKnowledgeItem & { workspaceId: string }>,
+  aiBrainEntries: [] as Array<AiBrainEntry & { workspaceId: string }>,
+  aiUserProfiles: [] as Array<AiUserProfile & { workspaceId: string }>,
   aiSettings: new Map<string, AiSettings>(),
   aiUsage: new Map<string, AiUsageMetrics>(),
   subscriptions: new Map<string, SubscriptionState>(),
@@ -257,6 +306,58 @@ function defaultTelegramConfig(workspaceId: string): StoredTelegramConfig {
   };
 }
 
+function isPlaceholderContactValue(value?: string): boolean {
+  const v = (value || '').trim().toLowerCase();
+  if (!v) return true;
+  if (v === 'not provided' || v === 'n/a' || v === '—' || v === '-' || v === 'unknown') return true;
+  if (v.endsWith('@telegram.local') || v.endsWith('@messenger.local') || v.endsWith('@facebook.local')) return true;
+  if (v.startsWith('telegram user') || v.startsWith('messenger user') || v === 'customer') return true;
+  return false;
+}
+
+async function syncLeadInfoToContact(
+  workspaceId: string,
+  contactId: string,
+  profile: AiUserProfile
+): Promise<void> {
+  const hasAny = profile.collectedName || profile.collectedPhone || profile.collectedEmail;
+  if (!hasAny) return;
+
+  if (isMongoConnected()) {
+    const contact = await ContactModel.findOne({ id: contactId, workspaceId });
+    if (!contact) return;
+    let changed = false;
+    if (profile.collectedName && (isPlaceholderContactValue(contact.name) || contact.name !== profile.collectedName)) {
+      contact.name = profile.collectedName;
+      changed = true;
+    }
+    if (profile.collectedPhone && contact.phone !== profile.collectedPhone) {
+      contact.phone = profile.collectedPhone;
+      changed = true;
+    }
+    if (profile.collectedEmail && contact.email !== profile.collectedEmail) {
+      contact.email = profile.collectedEmail;
+      changed = true;
+    }
+    if (changed) {
+      await contact.save();
+    }
+    return;
+  }
+
+  const contact = mem.contacts.find((c) => c.id === contactId && c.workspaceId === workspaceId);
+  if (!contact) return;
+  if (profile.collectedName && (isPlaceholderContactValue(contact.name) || contact.name !== profile.collectedName)) {
+    contact.name = profile.collectedName;
+  }
+  if (profile.collectedPhone) {
+    contact.phone = profile.collectedPhone;
+  }
+  if (profile.collectedEmail) {
+    contact.email = profile.collectedEmail;
+  }
+}
+
 async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
   if (!workspaceId) return;
   if (!isMongoConnected()) {
@@ -277,6 +378,12 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
     }
     if (!mem.messengerConfigs.has(workspaceId)) {
       mem.messengerConfigs.set(workspaceId, defaultMessengerConfig(workspaceId));
+    }
+    if (!mem.telegramConfigs.has(workspaceId)) {
+      mem.telegramConfigs.set(workspaceId, defaultTelegramConfig(workspaceId));
+    }
+    if (!mem.aiBrainEntries.some((b) => b.workspaceId === workspaceId)) {
+      mem.aiBrainEntries.push(...createDefaultHumanBrainEntries(workspaceId));
     }
     return;
   }
@@ -312,7 +419,18 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
       { $setOnInsert: defaultMessengerConfig(workspaceId) },
       { upsert: true }
     ),
+    TelegramConfigModel.updateOne(
+      { workspaceId },
+      { $setOnInsert: defaultTelegramConfig(workspaceId) },
+      { upsert: true }
+    ),
   ]);
+
+  const existingBrainCount = await AiBrainEntryModel.countDocuments({ workspaceId });
+  if (existingBrainCount === 0) {
+    const defaults = createDefaultHumanBrainEntries(workspaceId);
+    await AiBrainEntryModel.insertMany(defaults, { ordered: false }).catch(() => {});
+  }
 }
 
 export const dataStore = {
@@ -1395,6 +1513,241 @@ export const dataStore = {
     }
     mem.aiKnowledge = mem.aiKnowledge.filter(
       (k) => !(k.id === id && k.workspaceId === workspaceId)
+    );
+  },
+
+  // ---------------- AI BRAIN & USER LEAD DATABASE ----------------
+  async listAiBrainEntries(
+    workspaceId: string,
+    opts?: { contactId?: string; onlyActive?: boolean }
+  ): Promise<AiBrainEntry[]> {
+    await ensureWorkspaceDefaults(workspaceId);
+    const contactId = opts?.contactId?.trim();
+    const onlyActive = Boolean(opts?.onlyActive);
+
+    if (isMongoConnected()) {
+      const filter: Record<string, any> = { workspaceId };
+      if (onlyActive) filter.active = true;
+      if (contactId) {
+        filter.$or = [{ scope: 'global' }, { scope: 'user', contactId }];
+      }
+      const docs = await AiBrainEntryModel.find(filter)
+        .sort({ updatedAt: -1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(({ workspaceId: _w, ...item }) => {
+        void _w;
+        return item as AiBrainEntry;
+      });
+    }
+
+    return structuredClone(
+      mem.aiBrainEntries
+        .filter((item) => {
+          if (item.workspaceId !== workspaceId) return false;
+          if (onlyActive && !item.active) return false;
+          if (contactId && item.scope === 'user' && item.contactId !== contactId) return false;
+          return true;
+        })
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(({ workspaceId: _w, ...item }) => {
+          void _w;
+          return item;
+        })
+    );
+  },
+
+  async createAiBrainEntry(
+    workspaceId: string,
+    payload: Omit<AiBrainEntry, 'id' | 'updatedAt'>
+  ): Promise<AiBrainEntry> {
+    const created: AiBrainEntry & { workspaceId: string } = {
+      ...payload,
+      id: `br_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      workspaceId,
+      contactId: payload.scope === 'user' ? payload.contactId?.trim() || '' : '',
+      contactName: payload.scope === 'user' ? payload.contactName?.trim() || '' : '',
+      updatedAt: new Date().toISOString(),
+    };
+    if (isMongoConnected()) {
+      const doc = await AiBrainEntryModel.create(created);
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc.toObject()) as any;
+      void _w;
+      return rest as AiBrainEntry;
+    }
+    mem.aiBrainEntries.unshift(created);
+    const { workspaceId: _w, ...rest } = created;
+    void _w;
+    return structuredClone(rest);
+  },
+
+  async updateAiBrainEntry(
+    workspaceId: string,
+    id: string,
+    patch: Partial<Omit<AiBrainEntry, 'id' | 'updatedAt'>>
+  ): Promise<AiBrainEntry | null> {
+    const nextPatch: Record<string, any> = {
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    if (patch.scope === 'global') {
+      nextPatch.contactId = '';
+      nextPatch.contactName = '';
+    }
+    if (isMongoConnected()) {
+      const doc = await AiBrainEntryModel.findOneAndUpdate(
+        { id, workspaceId },
+        { $set: nextPatch },
+        { new: true }
+      ).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc) as any;
+      void _w;
+      return rest as AiBrainEntry;
+    }
+    const existing = mem.aiBrainEntries.find((b) => b.id === id && b.workspaceId === workspaceId);
+    if (!existing) return null;
+    Object.assign(existing, nextPatch);
+    const { workspaceId: _w, ...rest } = existing;
+    void _w;
+    return structuredClone(rest);
+  },
+
+  async deleteAiBrainEntry(workspaceId: string, id: string): Promise<void> {
+    if (isMongoConnected()) {
+      await AiBrainEntryModel.deleteOne({ id, workspaceId });
+      return;
+    }
+    mem.aiBrainEntries = mem.aiBrainEntries.filter(
+      (b) => !(b.id === id && b.workspaceId === workspaceId)
+    );
+  },
+
+  async listAiUserProfiles(workspaceId: string): Promise<AiUserProfile[]> {
+    if (isMongoConnected()) {
+      const docs = await AiUserProfileModel.find({ workspaceId })
+        .sort({ updatedAt: -1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(({ workspaceId: _w, ...p }) => {
+        void _w;
+        return p as AiUserProfile;
+      });
+    }
+    return structuredClone(
+      mem.aiUserProfiles
+        .filter((p) => p.workspaceId === workspaceId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(({ workspaceId: _w, ...p }) => {
+          void _w;
+          return p;
+        })
+    );
+  },
+
+  async getAiUserProfile(workspaceId: string, contactId: string): Promise<AiUserProfile | null> {
+    if (isMongoConnected()) {
+      const doc = await AiUserProfileModel.findOne({ workspaceId, contactId }).lean<
+        Record<string, any>
+      >();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc) as any;
+      void _w;
+      return rest as AiUserProfile;
+    }
+    const found = mem.aiUserProfiles.find(
+      (p) => p.workspaceId === workspaceId && p.contactId === contactId
+    );
+    if (!found) return null;
+    const { workspaceId: _w, ...rest } = found;
+    void _w;
+    return structuredClone(rest);
+  },
+
+  async upsertAiUserProfile(
+    workspaceId: string,
+    contactId: string,
+    patch: Partial<
+      Pick<
+        AiUserProfile,
+        | 'conversationId'
+        | 'channel'
+        | 'collectedName'
+        | 'collectedPhone'
+        | 'collectedEmail'
+        | 'summaryNotes'
+        | 'sourceMessage'
+      >
+    > & { overwrite?: boolean }
+  ): Promise<AiUserProfile> {
+    const now = new Date().toISOString();
+    const existing = await this.getAiUserProfile(workspaceId, contactId);
+    const overwrite = Boolean(patch.overwrite);
+
+    const pickStr = (nextVal: string | undefined, prevVal: string): string => {
+      if (overwrite && nextVal !== undefined) return nextVal.trim();
+      const cleaned = (nextVal || '').trim();
+      return cleaned || prevVal || '';
+    };
+
+    let mergedNotes = existing?.summaryNotes || '';
+    if (overwrite && patch.summaryNotes !== undefined) {
+      mergedNotes = patch.summaryNotes.trim();
+    } else if (patch.summaryNotes?.trim()) {
+      const note = patch.summaryNotes.trim();
+      if (!mergedNotes) {
+        mergedNotes = note;
+      } else if (!mergedNotes.toLowerCase().includes(note.toLowerCase())) {
+        mergedNotes = `${mergedNotes}\n${note}`.slice(0, 2000);
+      }
+    }
+
+    const record: AiUserProfile & { workspaceId: string } = {
+      id: existing?.id || `aup_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      workspaceId,
+      contactId,
+      conversationId: patch.conversationId || existing?.conversationId || '',
+      channel: patch.channel || existing?.channel || 'webchat',
+      collectedName: pickStr(patch.collectedName, existing?.collectedName || ''),
+      collectedPhone: pickStr(patch.collectedPhone, existing?.collectedPhone || ''),
+      collectedEmail: pickStr(patch.collectedEmail, existing?.collectedEmail || ''),
+      summaryNotes: mergedNotes,
+      sourceMessage: patch.sourceMessage?.trim() || existing?.sourceMessage || '',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    if (isMongoConnected()) {
+      const doc = await AiUserProfileModel.findOneAndUpdate(
+        { workspaceId, contactId },
+        { $set: record },
+        { upsert: true, new: true }
+      ).lean<Record<string, any>>();
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
+      void _w;
+      await syncLeadInfoToContact(workspaceId, contactId, rest as AiUserProfile);
+      return rest as AiUserProfile;
+    }
+
+    const idx = mem.aiUserProfiles.findIndex(
+      (p) => p.workspaceId === workspaceId && p.contactId === contactId
+    );
+    if (idx >= 0) {
+      mem.aiUserProfiles[idx] = record;
+    } else {
+      mem.aiUserProfiles.unshift(record);
+    }
+    const { workspaceId: _w, ...rest } = record;
+    void _w;
+    await syncLeadInfoToContact(workspaceId, contactId, rest);
+    return structuredClone(rest);
+  },
+
+  async deleteAiUserProfile(workspaceId: string, contactId: string): Promise<void> {
+    if (isMongoConnected()) {
+      await AiUserProfileModel.deleteOne({ workspaceId, contactId });
+      return;
+    }
+    mem.aiUserProfiles = mem.aiUserProfiles.filter(
+      (p) => !(p.workspaceId === workspaceId && p.contactId === contactId)
     );
   },
 

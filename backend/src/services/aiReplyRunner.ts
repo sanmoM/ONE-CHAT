@@ -1,9 +1,13 @@
 import { Server as SocketIOServer } from 'socket.io';
 import { dataStore } from '../store/dataStore';
 import type { Conversation, Message } from '../types';
-import { generateConversationAiReply } from './geminiAi';
+import {
+  generateConversationAiReplyWithLeadCapture,
+  stripAsterisks,
+} from './geminiAi';
 
 const inFlightAutoReplyConversations = new Set<string>();
+const pendingRecheckConversations = new Set<string>();
 const autoRepliedMessageIds = new Set<string>();
 
 function extractTelegramReplyToId(chatId: string, targetMessageId?: string): number | undefined {
@@ -119,8 +123,9 @@ export async function dispatchAiReplyToConversation(params: {
   }
 
   let replyText: string;
+  let leadUpdated = false;
   try {
-    replyText = await generateConversationAiReply({
+    const gen = await generateConversationAiReplyWithLeadCapture({
       workspaceId,
       conversation: conv,
       contactName,
@@ -128,9 +133,14 @@ export async function dispatchAiReplyToConversation(params: {
       knowledge: aiBundle.knowledge,
       targetMessageId: targetMsg?.id,
     });
+    replyText = stripAsterisks(gen.replyText);
+    leadUpdated = gen.leadUpdated;
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to generate AI reply.';
     return { ok: false, statusCode: 502, error: message };
+  }
+  if (leadUpdated) {
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'brain' });
   }
 
   const nowIso = new Date().toISOString();
@@ -191,13 +201,20 @@ export async function dispatchAiReplyToConversation(params: {
 
     const updated = await dataStore.appendTelegramMessage(workspaceId, conv.id, aiMsg, {});
     await dataStore.recordAiUsage(workspaceId, { isAutoReply, kind: 'reply' });
-    if (isAutoReply && targetMsg) {
+    if (targetMsg) {
       autoRepliedMessageIds.add(targetMsg.id);
     }
 
-    io.emit('message:created', { conversationId: conv.id, messageId: aiMsg.id });
-    io.emit('conversation:updated', { conversationId: conv.id });
-    io.emit('telegram:webhook', { kind: 'ai_reply', ok: true, timestamp: nowIso });
+    io.to(`workspace:${workspaceId}`).emit('message:created', {
+      conversationId: conv.id,
+      messageId: aiMsg.id,
+    });
+    io.to(`workspace:${workspaceId}`).emit('conversation:updated', { conversationId: conv.id });
+    io.to(`workspace:${workspaceId}`).emit('telegram:webhook', {
+      kind: 'ai_reply',
+      ok: true,
+      timestamp: nowIso,
+    });
 
     return {
       ok: true,
@@ -258,12 +275,15 @@ export async function dispatchAiReplyToConversation(params: {
 
     const updated = await dataStore.appendMessengerMessage(workspaceId, conv.id, aiMsg, {});
     await dataStore.recordAiUsage(workspaceId, { isAutoReply, kind: 'reply' });
-    if (isAutoReply && targetMsg) {
+    if (targetMsg) {
       autoRepliedMessageIds.add(targetMsg.id);
     }
 
-    io.emit('message:created', { conversationId: conv.id, messageId: aiMsg.id });
-    io.emit('conversation:updated', { conversationId: conv.id });
+    io.to(`workspace:${workspaceId}`).emit('message:created', {
+      conversationId: conv.id,
+      messageId: aiMsg.id,
+    });
+    io.to(`workspace:${workspaceId}`).emit('conversation:updated', { conversationId: conv.id });
 
     return {
       ok: true,
@@ -281,7 +301,7 @@ export async function dispatchAiReplyToConversation(params: {
     content: replyText,
   });
   await dataStore.recordAiUsage(workspaceId, { isAutoReply, kind: 'reply' });
-  if (isAutoReply && targetMsg) {
+  if (targetMsg) {
     autoRepliedMessageIds.add(targetMsg.id);
   }
 
@@ -302,23 +322,51 @@ export async function dispatchAiReplyToConversation(params: {
   };
 }
 
+async function getLatestPublicMessageForConversation(
+  workspaceId: string,
+  conversationId: string
+): Promise<Message | undefined> {
+  let conv: Conversation | null = null;
+  if (conversationId.startsWith('conv_tg_')) {
+    conv = await dataStore.getTelegramConversationById(workspaceId, conversationId);
+  } else if (conversationId.startsWith('conv_fb_')) {
+    conv = await dataStore.getMessengerConversationById(workspaceId, conversationId);
+  } else {
+    const convs = await dataStore.listConversations(workspaceId);
+    conv = convs.find((c) => c.id === conversationId) ?? null;
+  }
+  if (!conv) return undefined;
+  const publicMessages = [...conv.messages]
+    .filter((m) => !m.isInternalNote)
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  return publicMessages[publicMessages.length - 1];
+}
+
 export async function maybeTriggerAutoAiReply(params: {
   workspaceId: string;
   conversationId: string;
   messageId: string;
   createdAtIso: string;
   io: SocketIOServer;
+  skipAgeCheck?: boolean;
 }): Promise<void> {
-  const { workspaceId, conversationId, messageId, createdAtIso, io } = params;
+  const { workspaceId, conversationId, messageId, createdAtIso, io, skipAgeCheck = false } = params;
   const lockKey = `${workspaceId}:${conversationId}`;
-  if (inFlightAutoReplyConversations.has(lockKey) || autoRepliedMessageIds.has(messageId)) {
+  if (autoRepliedMessageIds.has(messageId)) {
+    return;
+  }
+  if (inFlightAutoReplyConversations.has(lockKey)) {
+    // Do not drop rapid follow-up messages while an earlier AI reply is in-flight
+    pendingRecheckConversations.add(lockKey);
     return;
   }
 
-  // Avoid auto-replying to old backlog messages imported during initial sync
-  const ageMs = Date.now() - new Date(createdAtIso).getTime();
-  if (Number.isFinite(ageMs) && ageMs > 5 * 60 * 1000) {
-    return;
+  // Avoid auto-replying to old backlog messages imported during initial cold-start sync
+  if (!skipAgeCheck) {
+    const ageMs = Date.now() - new Date(createdAtIso).getTime();
+    if (Number.isFinite(ageMs) && ageMs > 5 * 60 * 1000) {
+      return;
+    }
   }
 
   const aiBundle = await dataStore.getAiBundle(workspaceId).catch(() => null);
@@ -339,5 +387,97 @@ export async function maybeTriggerAutoAiReply(params: {
     // Non-fatal background auto-reply failure
   } finally {
     inFlightAutoReplyConversations.delete(lockKey);
+    if (pendingRecheckConversations.delete(lockKey)) {
+      const latest = await getLatestPublicMessageForConversation(workspaceId, conversationId).catch(
+        () => undefined
+      );
+      if (latest && latest.senderType === 'customer' && !autoRepliedMessageIds.has(latest.id)) {
+        void maybeTriggerAutoAiReply({
+          workspaceId,
+          conversationId,
+          messageId: latest.id,
+          createdAtIso: latest.createdAt,
+          io,
+          skipAgeCheck: true,
+        });
+      }
+    }
   }
+}
+
+export async function triggerAutoReplyActivationSweep(params: {
+  workspaceId: string;
+  io: SocketIOServer;
+  activeConversationId?: string;
+}): Promise<DispatchAiReplyResult | null> {
+  const { workspaceId, io, activeConversationId } = params;
+  const aiBundle = await dataStore.getAiBundle(workspaceId).catch(() => null);
+  if (!aiBundle?.settings.enabled || !aiBundle.settings.autoReplyEnabled) {
+    return null;
+  }
+
+  let activeResult: DispatchAiReplyResult | null = null;
+
+  if (activeConversationId) {
+    const latest = await getLatestPublicMessageForConversation(
+      workspaceId,
+      activeConversationId
+    ).catch(() => undefined);
+    if (latest && latest.senderType === 'customer' && !autoRepliedMessageIds.has(latest.id)) {
+      const lockKey = `${workspaceId}:${activeConversationId}`;
+      if (!inFlightAutoReplyConversations.has(lockKey)) {
+        inFlightAutoReplyConversations.add(lockKey);
+        try {
+          activeResult = await dispatchAiReplyToConversation({
+            workspaceId,
+            conversationId: activeConversationId,
+            io,
+            targetMessageId: latest.id,
+            isAutoReply: true,
+          });
+        } finally {
+          inFlightAutoReplyConversations.delete(lockKey);
+        }
+      }
+    }
+  }
+
+  // Sweep other recently active unanswered customer conversations (last 30 minutes) in background
+  void (async () => {
+    const [baseConvs, fbConvs, tgConvs] = await Promise.all([
+      dataStore.listConversations(workspaceId).catch(() => []),
+      dataStore.listMessengerConversations(workspaceId).catch(() => []),
+      dataStore.listTelegramConversations(workspaceId).catch(() => []),
+    ]);
+    const map = new Map<string, Conversation>();
+    for (const c of [...tgConvs, ...fbConvs, ...baseConvs]) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+
+    const recentThresholdMs = Date.now() - 30 * 60 * 1000;
+    for (const conv of map.values()) {
+      if (conv.id === activeConversationId || conv.isSpam || conv.status === 'resolved') continue;
+      const publicMsgs = [...conv.messages]
+        .filter((m) => !m.isInternalNote)
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      const latest = publicMsgs[publicMsgs.length - 1];
+      if (!latest || latest.senderType !== 'customer' || autoRepliedMessageIds.has(latest.id)) {
+        continue;
+      }
+      const msgMs = new Date(latest.createdAt).getTime();
+      if (!Number.isFinite(msgMs) || msgMs < recentThresholdMs) {
+        continue;
+      }
+      await maybeTriggerAutoAiReply({
+        workspaceId,
+        conversationId: conv.id,
+        messageId: latest.id,
+        createdAtIso: latest.createdAt,
+        io,
+        skipAgeCheck: true,
+      });
+    }
+  })();
+
+  return activeResult;
 }
