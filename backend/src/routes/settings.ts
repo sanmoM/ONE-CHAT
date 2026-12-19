@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { getChannelEntitlements } from '../lib/plans';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
 import { dataStore } from '../store/dataStore';
 
@@ -83,17 +84,57 @@ router.put('/webhooks', requireAuth, requireSameOriginOrHeader, async (req, res)
 
 router.get('/widget', requireAuth, async (req, res) => {
   const workspaceId = getWorkspaceId(req);
+  const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+  const ent = getChannelEntitlements(sub);
+  if (!ent.packageActive) {
+    return res.status(403).json({
+      message: 'No active package found. Activate Scale Pro in Billing to access the Website Live Chat Widget.',
+      code: 'NO_ACTIVE_PACKAGE',
+      requiredPlan: 'Scale',
+    });
+  }
+  if (!ent.widgetAccess) {
+    return res.status(403).json({
+      message: 'Website Live Chat Widget is exclusively available on the Scale Pro plan (5,000 BDT/month).',
+      code: 'PLAN_UPGRADE_REQUIRED',
+      requiredPlan: 'Scale',
+      currentPlan: sub.planId,
+    });
+  }
   const config = await dataStore.getWidgetConfig(workspaceId);
   return res.json(config);
 });
 
 router.put('/widget', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+  const workspaceId = getWorkspaceId(req);
+  const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+  const ent = getChannelEntitlements(sub);
+  if (!ent.packageActive) {
+    return res.status(403).json({
+      message: 'No active package found. Activate Scale Pro in Billing to access the Website Live Chat Widget.',
+      code: 'NO_ACTIVE_PACKAGE',
+      requiredPlan: 'Scale',
+    });
+  }
+  if (!ent.widgetAccess) {
+    return res.status(403).json({
+      message: 'Website Live Chat Widget is exclusively available on the Scale Pro plan (5,000 BDT/month).',
+      code: 'PLAN_UPGRADE_REQUIRED',
+      requiredPlan: 'Scale',
+      currentPlan: sub.planId,
+    });
+  }
   const parsed = widgetConfigSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid widget configuration' });
   }
-  const workspaceId = getWorkspaceId(req);
   const updated = await dataStore.updateWidgetConfig(workspaceId, parsed.data);
+  await dataStore.addAuditLog(workspaceId, {
+    actor: req.auth!.name,
+    action: 'Updated Live Chat Widget',
+    target: updated.brandName,
+    ipAddress: req.ip || '127.0.0.1',
+  });
   return res.json(updated);
 });
 

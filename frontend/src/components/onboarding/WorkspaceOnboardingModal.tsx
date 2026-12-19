@@ -84,7 +84,7 @@ export function WorkspaceOnboardingModal() {
       slug: values.slug,
       industry: values.industry,
       timezone: values.timezone,
-      plan: 'Growth',
+      plan: 'Starter',
     });
 
     for (const email of invitedList) {

@@ -275,6 +275,11 @@ export interface BillingInvoice {
   amount: number;
   subtotal: number;
   tax: number;
+  currency?: 'BDT';
+  planId?: 'Starter' | 'Growth' | 'Scale';
+  cadence?: 'monthly' | 'annual';
+  paymentMethod?: string;
+  transactionRef?: string;
   status: 'Paid' | 'Pending';
   paymentLast4: string;
   billingEmail: string;
@@ -285,7 +290,9 @@ export interface PaymentTransaction {
   id: string;
   date: string;
   amount: number;
+  currency?: 'BDT';
   method: string;
+  reference?: string;
   status: 'Succeeded' | 'Refunded' | 'Failed';
   invoiceId: string;
 }
@@ -293,12 +300,14 @@ export interface PaymentTransaction {
 export interface SubscriptionState {
   planId: 'Starter' | 'Growth' | 'Scale';
   cadence: 'monthly' | 'annual';
-  status: 'Active' | 'Canceling';
+  status: 'Active' | 'Canceling' | 'Inactive';
+  currency?: 'BDT';
   renewsAt: string;
   autoRenew: boolean;
   cardBrand: string;
   cardLast4: string;
   cardExpiry: string;
+  lastPaidAt?: string;
 }
 
 export interface ApiKeyRecord {

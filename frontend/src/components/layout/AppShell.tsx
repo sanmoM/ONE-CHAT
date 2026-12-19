@@ -10,6 +10,7 @@ import {
   CreditCard,
   Inbox,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   MessageSquareCode,
@@ -31,11 +32,13 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import {
+  useBillingAuditQuery,
   useChannelsQuery,
   useContactsQuery,
   useConversationsQuery,
   useWorkspacesQuery,
 } from '@/hooks/useQueries';
+import { getChannelEntitlements, getPlanDefinition } from '@/lib/plans';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
@@ -101,7 +104,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const conversationsQuery = useConversationsQuery();
   const conversations = conversationsQuery.data ?? [];
   const { data: contacts = [] } = useContactsQuery();
-  const { data: channels = [] } = useChannelsQuery();
+  const { data: billingData } = useBillingAuditQuery();
+  const channelEntitlements = getChannelEntitlements(billingData?.subscription);
+  const { data: channels = [] } = useChannelsQuery(channelEntitlements.packageActive);
+  const channelsLocked = Boolean(billingData) && !channelEntitlements.packageActive;
+  const widgetLocked = !channelEntitlements.widgetAccess;
 
   const [cmdSearch, setCmdSearch] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
@@ -279,6 +286,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         {unreadTotal}
                       </span>
                     )}
+                    {((item.id === 'channels' && channelsLocked) ||
+                      (item.id === 'widget' && widgetLocked)) &&
+                      (!sidebarCollapsed || isMobile) && (
+                        <Lock
+                          aria-label={
+                            item.id === 'channels'
+                              ? 'Active package required'
+                              : 'Scale Pro required'
+                          }
+                          className="h-3.5 w-3.5 text-slate-400 shrink-0"
+                        />
+                      )}
                   </button>
                 );
               })}
@@ -297,7 +316,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <span className="flex items-center gap-2 truncate">
               <Building2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              <span className="truncate">{activeWorkspace?.plan ?? 'Starter'} Plan</span>
+              <span className="truncate">
+                {billingData && !channelEntitlements.packageActive
+                  ? 'No Active Plan'
+                  : `${getPlanDefinition(billingData?.subscription.planId ?? activeWorkspace?.plan).name} Plan`}
+              </span>
             </span>
             <span className="text-blue-600 dark:text-blue-400 shrink-0">Switch</span>
           </button>

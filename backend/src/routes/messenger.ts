@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Express, Request, Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
+import { checkChannelAllowed, getChannelEntitlements } from '../lib/plans';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
 import { maybeTriggerAutoAiReply } from '../services/aiReplyRunner';
 import { getPublicNgrokUrl } from '../services/ngrokTunnel';
@@ -212,6 +213,18 @@ async function syncFacebookPageMessenger(
   io: SocketIOServer,
   opts: { manual?: boolean } = {}
 ): Promise<MessengerSyncResult> {
+  const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+  if (!getChannelEntitlements(sub).packageActive) {
+    return {
+      ok: false,
+      pageId: '',
+      pageName: '',
+      subscribed: false,
+      syncedConversations: 0,
+      importedMessages: 0,
+      error: 'No active package. Activate a plan in Billing to sync Facebook Messenger.',
+    };
+  }
   const cfg = await dataStore.getMessengerConfig(workspaceId);
   const pageToken = getActivePageToken(cfg);
   let targetPageId = getActivePageId(cfg);
@@ -631,7 +644,14 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     const preBody = req.body as { entry?: Array<{ id?: string }> } | undefined;
     const incomingPageId = preBody?.entry?.[0]?.id ? String(preBody.entry[0].id) : undefined;
     const targetWorkspaceId = await dataStore.resolveMessengerWorkspaceId(incomingPageId);
+    const sub = await dataStore.getWorkspaceSubscription(targetWorkspaceId);
+    if (!getChannelEntitlements(sub).packageActive) {
+      return res.status(200).type('text/plain').send('EVENT_IGNORED_INACTIVE_PLAN');
+    }
     const cfg = await dataStore.getMessengerConfig(targetWorkspaceId);
+    if (cfg.disconnected) {
+      return res.status(200).type('text/plain').send('EVENT_IGNORED_DISCONNECTED');
+    }
     const activeSecret = getActiveAppSecret(cfg);
 
     let signatureStatus: MessengerWebhookLogEntry['signatureStatus'] = 'unverified_no_app_secret';
@@ -956,6 +976,14 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
   // Authenticated Messenger management endpoints
   app.get('/api/messenger/state', requireAuth, async (req, res) => {
     const workspaceId = getWorkspaceId(req);
+    const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+    const ent = getChannelEntitlements(sub);
+    if (!ent.packageActive) {
+      return res.status(403).json({
+        message: 'No active package found. Activate Starter, Growth, or Scale Pro in Billing to access Facebook Messenger.',
+        code: 'NO_ACTIVE_PACKAGE',
+      });
+    }
     activeMessengerWorkspaces.add(workspaceId);
     const cfg = await dataStore.getMessengerConfig(workspaceId);
     if (!cfg.disconnected && getActivePageToken(cfg)) {
@@ -982,6 +1010,27 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
       }
       const workspaceId = getWorkspaceId(req);
       const data = parsed.data;
+      const [sub, activeSocialTypes] = await Promise.all([
+        dataStore.getWorkspaceSubscription(workspaceId),
+        dataStore.getActiveSocialChannelTypes(workspaceId),
+      ]);
+      const ent = getChannelEntitlements(sub);
+      if (!ent.packageActive) {
+        return res.status(403).json({
+          message: 'No active package found. Activate a package in Billing to configure Facebook Messenger.',
+          code: 'NO_ACTIVE_PACKAGE',
+        });
+      }
+      if (data.disconnected !== true) {
+        const check = checkChannelAllowed(sub, 'facebook', activeSocialTypes);
+        if (!check.allowed) {
+          return res.status(403).json({
+            message: check.message,
+            code: check.code,
+            requiredPlan: check.requiredPlan,
+          });
+        }
+      }
       const patch: Partial<StoredMessengerConfig> = {};
 
       if (data.pageId !== undefined) patch.pageId = data.pageId;
@@ -1027,6 +1076,13 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     requireSameOriginOrHeader,
     async (req, res) => {
       const workspaceId = getWorkspaceId(req);
+      const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+      if (!getChannelEntitlements(sub).packageActive) {
+        return res.status(403).json({
+          message: 'No active package found. Activate a package in Billing to sync Facebook Messenger.',
+          code: 'NO_ACTIVE_PACKAGE',
+        });
+      }
       activeMessengerWorkspaces.add(workspaceId);
       const result =
         (await runDedupedSync(workspaceId, { manual: true, minIntervalMs: 0 })) ||
@@ -1046,6 +1102,13 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     requireSameOriginOrHeader,
     async (req, res) => {
       const workspaceId = getWorkspaceId(req);
+      const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+      if (!getChannelEntitlements(sub).packageActive) {
+        return res.status(403).json({
+          message: 'No active package found. Activate a package in Billing to verify Messenger webhook.',
+          code: 'NO_ACTIVE_PACKAGE',
+        });
+      }
       const cfg = await dataStore.getMessengerConfig(workspaceId);
       const challenge = crypto.randomInt(10000000, 99999999).toString();
       const verifyToken = getActiveVerifyToken(cfg);
@@ -1095,6 +1158,15 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
         return res.status(400).json({ message: 'Invalid reply payload' });
       }
       const workspaceId = getWorkspaceId(req);
+      if (!parsed.data.isInternalNote) {
+        const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+        if (!getChannelEntitlements(sub).packageActive) {
+          return res.status(403).json({
+            message: 'No active package found. Activate a plan in Billing to send Messenger messages.',
+            code: 'NO_ACTIVE_PACKAGE',
+          });
+        }
+      }
       const convId = String(req.params.conversationId);
       const conv = await dataStore.getMessengerConversationById(workspaceId, convId);
       if (!conv) {

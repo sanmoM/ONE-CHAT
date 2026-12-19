@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
+import { getPlanDefinition } from '../lib/plans';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
 import { dataStore } from '../store/dataStore';
 
@@ -59,6 +60,17 @@ export function createTeamRouter(io: SocketIOServer): Router {
       return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid agent invite' });
     }
     const workspaceId = getWorkspaceId(req);
+    const [planId, existingAgents] = await Promise.all([
+      dataStore.getWorkspacePlan(workspaceId),
+      dataStore.listAgents(workspaceId),
+    ]);
+    const planDef = getPlanDefinition(planId);
+    if (planDef.maxAgents !== null && existingAgents.length >= planDef.maxAgents) {
+      return res.status(403).json({
+        message: `Your ${planDef.name} plan allows up to ${planDef.maxAgents} agent seats. Upgrade your plan in Billing to add more agents.`,
+        code: 'PLAN_LIMIT_REACHED',
+      });
+    }
     const agent = await dataStore.inviteAgent(workspaceId, parsed.data);
     await dataStore.addAuditLog(workspaceId, {
       actor: req.auth!.name,

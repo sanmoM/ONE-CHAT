@@ -13,6 +13,7 @@ export interface ServerToClientEvents {
   'messenger:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'telegram:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'ai:updated': (payload: { enabled?: boolean; autoReplyEnabled?: boolean; kind?: string }) => void;
+  'billing:updated': (payload: { planId: string; cadence: string; invoiceId?: string }) => void;
   'ngrok:status': (payload: { active: boolean; url: string | null }) => void;
   'notification:new': (payload: {
     id: string;
@@ -140,12 +141,23 @@ export function connectWorkspaceSocket(
     queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
   };
 
+  const handleBillingUpdated = () => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+    queryClient.invalidateQueries({ queryKey: queryKeys.ai });
+    queryClient.invalidateQueries({ queryKey: queryKeys.channels });
+    queryClient.invalidateQueries({ queryKey: queryKeys.messengerState });
+    queryClient.invalidateQueries({ queryKey: queryKeys.telegramState });
+    queryClient.invalidateQueries({ queryKey: queryKeys.widgetConfig });
+  };
+
   socket.on('connect', handleConnect);
   socket.on('message:created', handleMessageCreated);
   socket.on('conversation:updated', handleConversationUpdated);
   socket.on('messenger:webhook', handleMessengerWebhook);
   socket.on('telegram:webhook', handleTelegramWebhook);
   socket.on('ai:updated', handleAiUpdated);
+  socket.on('billing:updated', handleBillingUpdated);
   socket.on('ngrok:status', handleNgrokStatus);
   socket.on('agent:availability', handleAgentAvailability);
   socket.on('workflow:executed', handleWorkflowExecuted);
@@ -162,6 +174,7 @@ export function connectWorkspaceSocket(
     socket.off('messenger:webhook', handleMessengerWebhook);
     socket.off('telegram:webhook', handleTelegramWebhook);
     socket.off('ai:updated', handleAiUpdated);
+    socket.off('billing:updated', handleBillingUpdated);
     socket.off('ngrok:status', handleNgrokStatus);
     socket.off('agent:availability', handleAgentAvailability);
     socket.off('workflow:executed', handleWorkflowExecuted);

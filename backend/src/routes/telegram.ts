@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Express, Request, Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
+import { checkChannelAllowed, getChannelEntitlements } from '../lib/plans';
 import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
 import { getPublicNgrokUrl } from '../services/ngrokTunnel';
 import { maybeTriggerAutoAiReply } from '../services/aiReplyRunner';
@@ -471,6 +472,19 @@ async function syncTelegramBot(
   io: SocketIOServer,
   opts: { manual?: boolean } = {}
 ): Promise<TelegramSyncResult> {
+  const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+  if (!getChannelEntitlements(sub).packageActive) {
+    return {
+      ok: false,
+      botUsername: '',
+      botDisplayName: '',
+      botId: '',
+      mode: 'polling',
+      webhookUrl: '',
+      importedMessages: 0,
+      error: 'No active package. Activate a plan in Billing to sync Telegram Bot.',
+    };
+  }
   const cfg = await dataStore.getTelegramConfig(workspaceId);
   const botToken = getActiveBotToken(cfg);
   let botUsername = getActiveBotUsername(cfg);
@@ -711,7 +725,14 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
         : '';
     const targetWorkspaceId =
       explicitWs || (await dataStore.resolveTelegramWorkspaceId(secretHeader || undefined));
+    const sub = await dataStore.getWorkspaceSubscription(targetWorkspaceId);
+    if (!getChannelEntitlements(sub).packageActive) {
+      return res.status(200).json({ ok: true, ignored: 'inactive_plan' });
+    }
     const cfg = await dataStore.getTelegramConfig(targetWorkspaceId);
+    if (cfg.disconnected) {
+      return res.status(200).json({ ok: true, ignored: 'disconnected' });
+    }
     const expectedSecret = getActiveWebhookSecret(cfg);
 
     if (expectedSecret && !timingSafeStringEqual(secretHeader, expectedSecret)) {
@@ -868,6 +889,14 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
   // Authenticated Telegram management routes
   app.get('/api/telegram/state', requireAuth, async (req, res) => {
     const workspaceId = getWorkspaceId(req);
+    const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+    const ent = getChannelEntitlements(sub);
+    if (!ent.packageActive) {
+      return res.status(403).json({
+        message: 'No active package found. Activate Starter, Growth, or Scale Pro in Billing to access Telegram Bot.',
+        code: 'NO_ACTIVE_PACKAGE',
+      });
+    }
     activeTelegramWorkspaces.add(workspaceId);
     const cfg = await dataStore.getTelegramConfig(workspaceId);
     if (!cfg.disconnected && getActiveBotToken(cfg)) {
@@ -892,8 +921,29 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
           .json({ message: parsed.error.issues[0]?.message || 'Invalid Telegram config' });
       }
       const workspaceId = getWorkspaceId(req);
-      activeTelegramWorkspaces.add(workspaceId);
       const data = parsed.data;
+      const [sub, activeSocialTypes] = await Promise.all([
+        dataStore.getWorkspaceSubscription(workspaceId),
+        dataStore.getActiveSocialChannelTypes(workspaceId),
+      ]);
+      const ent = getChannelEntitlements(sub);
+      if (!ent.packageActive) {
+        return res.status(403).json({
+          message: 'No active package found. Activate a package in Billing to configure Telegram Bot.',
+          code: 'NO_ACTIVE_PACKAGE',
+        });
+      }
+      if (data.disconnected !== true) {
+        const check = checkChannelAllowed(sub, 'telegram', activeSocialTypes);
+        if (!check.allowed) {
+          return res.status(403).json({
+            message: check.message,
+            code: check.code,
+            requiredPlan: check.requiredPlan,
+          });
+        }
+      }
+      activeTelegramWorkspaces.add(workspaceId);
       const patch: Partial<StoredTelegramConfig> = {};
 
       if (data.botUsername !== undefined) {
@@ -937,6 +987,13 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
     requireSameOriginOrHeader,
     async (req, res) => {
       const workspaceId = getWorkspaceId(req);
+      const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+      if (!getChannelEntitlements(sub).packageActive) {
+        return res.status(403).json({
+          message: 'No active package found. Activate a package in Billing to sync Telegram Bot.',
+          code: 'NO_ACTIVE_PACKAGE',
+        });
+      }
       activeTelegramWorkspaces.add(workspaceId);
       const result =
         (await runDedupedSync(workspaceId, { manual: true, minIntervalMs: 0 })) ||
@@ -956,6 +1013,18 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
     requireSameOriginOrHeader,
     async (req, res) => {
       const workspaceId = getWorkspaceId(req);
+      const [sub, activeSocialTypes] = await Promise.all([
+        dataStore.getWorkspaceSubscription(workspaceId),
+        dataStore.getActiveSocialChannelTypes(workspaceId),
+      ]);
+      const check = checkChannelAllowed(sub, 'telegram', activeSocialTypes);
+      if (!check.allowed) {
+        return res.status(403).json({
+          message: check.message,
+          code: check.code,
+          requiredPlan: check.requiredPlan,
+        });
+      }
       const cfg = await dataStore.getTelegramConfig(workspaceId);
       const botToken = getActiveBotToken(cfg);
       if (!botToken || !BOT_TOKEN_REGEX.test(botToken)) {
@@ -1025,6 +1094,18 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
     requireSameOriginOrHeader,
     async (req, res) => {
       const workspaceId = getWorkspaceId(req);
+      const [sub, activeSocialTypes] = await Promise.all([
+        dataStore.getWorkspaceSubscription(workspaceId),
+        dataStore.getActiveSocialChannelTypes(workspaceId),
+      ]);
+      const check = checkChannelAllowed(sub, 'telegram', activeSocialTypes);
+      if (!check.allowed) {
+        return res.status(403).json({
+          message: check.message,
+          code: check.code,
+          requiredPlan: check.requiredPlan,
+        });
+      }
       const cfg = await dataStore.getTelegramConfig(workspaceId);
       const botToken = getActiveBotToken(cfg);
       if (!botToken || !BOT_TOKEN_REGEX.test(botToken)) {
@@ -1096,6 +1177,18 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
     requireSameOriginOrHeader,
     async (req, res) => {
       const workspaceId = getWorkspaceId(req);
+      const [sub, activeSocialTypes] = await Promise.all([
+        dataStore.getWorkspaceSubscription(workspaceId),
+        dataStore.getActiveSocialChannelTypes(workspaceId),
+      ]);
+      const check = checkChannelAllowed(sub, 'telegram', activeSocialTypes);
+      if (!check.allowed) {
+        return res.status(403).json({
+          message: check.message,
+          code: check.code,
+          requiredPlan: check.requiredPlan,
+        });
+      }
       activeTelegramWorkspaces.add(workspaceId);
       const cfg = await dataStore.getTelegramConfig(workspaceId);
       const botToken = getActiveBotToken(cfg);
@@ -1142,6 +1235,15 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
         return res.status(400).json({ message: 'Invalid reply payload' });
       }
       const workspaceId = getWorkspaceId(req);
+      if (!parsed.data.isInternalNote) {
+        const sub = await dataStore.getWorkspaceSubscription(workspaceId);
+        if (!getChannelEntitlements(sub).packageActive) {
+          return res.status(403).json({
+            message: 'No active package found. Activate a plan in Billing to send Telegram messages.',
+            code: 'NO_ACTIVE_PACKAGE',
+          });
+        }
+      }
       const convId = String(req.params.conversationId);
       const conv = await dataStore.getTelegramConversationById(workspaceId, convId);
       if (!conv) {

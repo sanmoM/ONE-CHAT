@@ -16,6 +16,7 @@ import { Download } from 'lucide-react';
 import {
   useAgentsQuery,
   useAiBundleQuery,
+  useBillingAuditQuery,
   useChannelsQuery,
   useConversationsQuery,
   useDashboardQuery,
@@ -23,6 +24,7 @@ import {
   useWorkflowExecutionsQuery,
   useWorkflowsQuery,
 } from '@/hooks/useQueries';
+import { getChannelEntitlements } from '@/lib/plans';
 import { useAppStore } from '@/store/useAppStore';
 import { Agent, ChannelAccount, Team } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -39,7 +41,10 @@ export function AnalyticsPage() {
   const { data: metrics, isLoading, isError, error, refetch } = useDashboardQuery();
   const { data: agents = [] } = useAgentsQuery();
   const { data: teams = [] } = useTeamsQuery();
-  const { data: channels = [] } = useChannelsQuery();
+  const { data: billingData } = useBillingAuditQuery();
+  const { data: channels = [] } = useChannelsQuery(
+    getChannelEntitlements(billingData?.subscription).packageActive
+  );
   const { data: conversations = [] } = useConversationsQuery();
   const { data: aiBundle } = useAiBundleQuery();
   const { data: workflows = [] } = useWorkflowsQuery();

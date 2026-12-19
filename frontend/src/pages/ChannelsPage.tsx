@@ -14,6 +14,7 @@ import {
   Info,
   KeyRound,
   Layers,
+  Lock,
   MessageSquareCode,
   Play,
   Plus,
@@ -26,6 +27,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import {
+  useBillingAuditQuery,
   useChannelsQuery,
   useClearMessengerEventsMutation,
   useClearTelegramEventsMutation,
@@ -49,6 +51,13 @@ import {
   useVerifyChannelWebhookMutation,
 } from '@/hooks/useQueries';
 import { PLATFORM_SETUP_GUIDES, SetupGuideKey } from '@/data/channelSetupGuides';
+import {
+  formatBdt,
+  getChannelEntitlements,
+  getRequiredPlanForChannel,
+  PLAN_LIST,
+  PLAN_MAP,
+} from '@/lib/plans';
 import { SERVER_ORIGIN } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { ChannelAccount, ChannelType } from '@/types';
@@ -122,10 +131,13 @@ const DEFAULT_ADD_VALUES: Record<ChannelType, { name: string; handle: string; pl
 };
 
 export function ChannelsPage() {
-  const { data: channels = [] } = useChannelsQuery();
+  const { data: billingData, isLoading: billingLoading } = useBillingAuditQuery();
+  const channelEntitlements = getChannelEntitlements(billingData?.subscription);
+  const packageActive = billingLoading ? false : channelEntitlements.packageActive;
+  const { data: channels = [] } = useChannelsQuery(packageActive);
   const { data: teams = [] } = useTeamsQuery();
-  const { data: messengerState } = useMessengerStateQuery();
-  const { data: telegramState } = useTelegramStateQuery();
+  const { data: messengerState } = useMessengerStateQuery(packageActive);
+  const { data: telegramState } = useTelegramStateQuery(packageActive);
   const { data: ngrokStatus } = useNgrokStatusQuery();
   const createChannel = useCreateChannelMutation();
   const updateChannel = useUpdateChannelMutation();
@@ -738,6 +750,87 @@ export function ChannelsPage() {
     }
   };
 
+  const activeSocialTypeSet = new Set<ChannelType>();
+  for (const ch of channels) {
+    if (ch.status !== 'disconnected' && ch.type !== 'webchat') activeSocialTypeSet.add(ch.type);
+  }
+  if (messengerState?.channel && messengerState.channel.status !== 'disconnected') {
+    activeSocialTypeSet.add('facebook');
+  }
+  if (telegramState?.channel && telegramState.channel.status !== 'disconnected') {
+    activeSocialTypeSet.add('telegram');
+  }
+  const activeSocialCount = activeSocialTypeSet.size;
+  const socialLimitReached =
+    channelEntitlements.maxSocialChannels !== null &&
+    activeSocialCount >= channelEntitlements.maxSocialChannels;
+
+  if (!billingLoading && !channelEntitlements.packageActive) {
+    return (
+      <div className="p-5 lg:p-6 max-w-5xl mx-auto">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-900 space-y-6">
+          <div className="flex items-start gap-4">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400">
+              <Lock className="h-6 w-6" />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                Channel Management Locked · No Active Package
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                No channels are accessible unless a package is active. Choose and activate a package in Billing to unlock channels according to your selected plan.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {PLAN_LIST.map((plan) => (
+              <div
+                key={plan.id}
+                className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950 flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {plan.name}
+                    </h3>
+                    <span className="text-sm font-bold text-blue-600 dark:text-blue-400 tabular-nums">
+                      {formatBdt(plan.monthlyPrice)}/mo
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {plan.id === 'Starter'
+                      ? 'Up to 2 core social channels (WhatsApp, Instagram, Messenger, Telegram)'
+                      : plan.id === 'Growth'
+                      ? 'All 4 core social channels (WhatsApp, Instagram, Messenger, Telegram)'
+                      : 'All social channels + Website Live Chat Widget (Unlimited)'}
+                  </p>
+                </div>
+                <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                  {plan.features.slice(0, 4).map((feat) => (
+                    <li key={feat} className="flex items-center gap-1.5">
+                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>{feat}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Your saved tokens and bot credentials stay safe and will reactivate automatically when you choose an eligible package.
+            </p>
+            <Button onClick={() => setActiveSection('billing')}>
+              Go to Billing &amp; Activate Package
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-6">
       {/* Page Header */}
@@ -761,7 +854,11 @@ export function ChannelsPage() {
             Telegram Bot
           </Button>
           <Button variant="outline" size="sm" onClick={() => setActiveSection('widget')}>
-            <MessageSquareCode className="h-4 w-4" />
+            {channelEntitlements.widgetAccess ? (
+              <MessageSquareCode className="h-4 w-4" />
+            ) : (
+              <Lock className="h-4 w-4 text-slate-400" />
+            )}
             Website Widget Settings
           </Button>
           <Button
@@ -777,6 +874,32 @@ export function ChannelsPage() {
             Add Channel
           </Button>
         </div>
+      </div>
+
+      {/* Active Package Channel Entitlements Bar */}
+      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="font-semibold text-slate-900 dark:text-slate-100">
+            Active Package: {channelEntitlements.planName}
+          </span>
+          <span className="text-slate-500 dark:text-slate-400">
+            Social channels:{' '}
+            <strong className={cn(socialLimitReached ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-slate-100')}>
+              {channelEntitlements.maxSocialChannels === null
+                ? `${activeSocialCount} active (Unlimited)`
+                : `${activeSocialCount} / ${channelEntitlements.maxSocialChannels} active`}
+            </strong>
+          </span>
+          <span className="text-slate-500 dark:text-slate-400">
+            Website Widget:{' '}
+            <strong className={channelEntitlements.widgetAccess ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'}>
+              {channelEntitlements.widgetAccess ? 'Unlocked' : 'Scale Pro only'}
+            </strong>
+          </span>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => setActiveSection('billing')}>
+          {channelEntitlements.planId === 'Scale' ? 'Manage Plan' : 'Upgrade Package'}
+        </Button>
       </div>
 
       {/* Primary Sub-Navigation */}
@@ -2649,14 +2772,52 @@ export function ChannelsPage() {
                 value={selectedAddType}
                 onChange={(e) => handleChannelTypeSwitch(e.target.value as ChannelType)}
               >
-                <option value="whatsapp">WhatsApp Business Cloud</option>
-                <option value="instagram">Instagram Direct (Meta OAuth)</option>
-                <option value="facebook">Facebook Messenger (Meta OAuth)</option>
-                <option value="telegram">Telegram Support Bot (@BotFather API)</option>
-                <option value="linkedin">LinkedIn Messaging (Company Page OAuth)</option>
-                <option value="tiktok">TikTok Business Messages (API Approval Required)</option>
-                <option value="webchat">Website Live Chat Widget</option>
+                <option value="whatsapp">
+                  WhatsApp Business Cloud{!channelEntitlements.allowedChannelTypes.includes('whatsapp') ? ' (Upgrade required)' : ''}
+                </option>
+                <option value="instagram">
+                  Instagram Direct (Meta OAuth){!channelEntitlements.allowedChannelTypes.includes('instagram') ? ' (Upgrade required)' : ''}
+                </option>
+                <option value="facebook">
+                  Facebook Messenger (Meta OAuth){!channelEntitlements.allowedChannelTypes.includes('facebook') ? ' (Upgrade required)' : ''}
+                </option>
+                <option value="telegram">
+                  Telegram Support Bot (@BotFather API){!channelEntitlements.allowedChannelTypes.includes('telegram') ? ' (Upgrade required)' : ''}
+                </option>
+                <option value="linkedin">
+                  LinkedIn Messaging (Company Page OAuth){!channelEntitlements.allowedChannelTypes.includes('linkedin') ? ' (Scale Pro only)' : ''}
+                </option>
+                <option value="tiktok">
+                  TikTok Business Messages (API Approval Required){!channelEntitlements.allowedChannelTypes.includes('tiktok') ? ' (Scale Pro only)' : ''}
+                </option>
+                <option value="webchat">
+                  Website Live Chat Widget{!channelEntitlements.widgetAccess ? ' (Scale Pro only)' : ''}
+                </option>
               </Select>
+              {(!channelEntitlements.allowedChannelTypes.includes(selectedAddType) ||
+                (selectedAddType !== 'webchat' &&
+                  channelEntitlements.maxSocialChannels !== null &&
+                  !activeSocialTypeSet.has(selectedAddType) &&
+                  activeSocialCount >= channelEntitlements.maxSocialChannels)) && (
+                <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/30 p-2.5 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
+                  <span>
+                    {!channelEntitlements.allowedChannelTypes.includes(selectedAddType)
+                      ? `Requires ${PLAN_MAP[getRequiredPlanForChannel(selectedAddType)].name} plan (${formatBdt(PLAN_MAP[getRequiredPlanForChannel(selectedAddType)].monthlyPrice)}/mo).`
+                      : `Your ${channelEntitlements.planName} plan limit (${channelEntitlements.maxSocialChannels} social channels) is reached.`}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setAddOpen(false);
+                      setActiveSection('billing');
+                    }}
+                  >
+                    Upgrade
+                  </Button>
+                </div>
+              )}
             </div>
 
             {selectedAddType === 'facebook' && (

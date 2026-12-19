@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   Globe,
+  Lock,
   MessageSquare,
   Plus,
+  Save,
   Send,
   ShieldCheck,
   Sparkles,
@@ -12,6 +14,12 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import {
+  useBillingAuditQuery,
+  useUpdateWidgetConfigMutation,
+  useWidgetConfigQuery,
+} from '@/hooks/useQueries';
+import { getChannelEntitlements, getPlanDefinition, PLAN_MAP } from '@/lib/plans';
 import { SERVER_ORIGIN } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { ChatWidgetConfig } from '@/types';
@@ -19,6 +27,7 @@ import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input, Select, Textarea } from '@/components/ui/input';
+import { TableSkeleton } from '@/components/ui/query-state';
 import { Switch } from '@/components/ui/switch';
 import { SegmentedControl } from '@/components/ui/tabs';
 
@@ -45,7 +54,29 @@ const LANGUAGE_GREETINGS: Record<string, { sendLabel: string; startLabel: string
 };
 
 export function WidgetPage() {
-  const { widgetConfig, setWidgetConfig, activeWorkspaceId, currentUser, pushToast } = useAppStore();
+  const {
+    widgetConfig,
+    setWidgetConfig,
+    activeWorkspaceId,
+    currentUser,
+    pushToast,
+    setActiveSection,
+  } = useAppStore();
+
+  const { data: billingData, isLoading: billingLoading } = useBillingAuditQuery();
+  const channelEntitlements = getChannelEntitlements(billingData?.subscription);
+  const currentPlanId = billingData?.subscription.planId ?? 'Starter';
+  const currentPlanDef = getPlanDefinition(currentPlanId);
+  const canAccessWidget = channelEntitlements.widgetAccess;
+
+  const serverWidgetQuery = useWidgetConfigQuery(canAccessWidget);
+  const updateWidgetMutation = useUpdateWidgetConfigMutation();
+
+  useEffect(() => {
+    if (serverWidgetQuery.data) {
+      setWidgetConfig(serverWidgetQuery.data);
+    }
+  }, [serverWidgetQuery.data, setWidgetConfig]);
 
   const [widgetOpen, setWidgetOpen] = useState(true);
   const [previewState, setPreviewState] = useState<'online' | 'prechat' | 'offline'>('online');
@@ -63,6 +94,69 @@ export function WidgetPage() {
   const [previewMessages, setPreviewMessages] = useState([
     { from: 'agent', text: 'Hi there! How can our specialists assist you today?' },
   ]);
+
+  if (billingLoading) {
+    return (
+      <div className="p-5 lg:p-6 max-w-7xl mx-auto">
+        <TableSkeleton rows={4} />
+      </div>
+    );
+  }
+
+  if (!canAccessWidget) {
+    return (
+      <div className="p-5 lg:p-6 max-w-4xl mx-auto">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-900 space-y-6">
+          <div className="flex items-start gap-4">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400">
+              <Lock className="h-6 w-6" />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                {channelEntitlements.packageActive
+                  ? 'Website Live Chat Widget · Scale Pro Exclusive'
+                  : 'Website Live Chat Widget · No Active Package'}
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                {channelEntitlements.packageActive ? (
+                  <>
+                    Your workspace is currently on the <strong>{currentPlanDef.name}</strong> plan ({currentPlanDef.monthlyPrice.toLocaleString('en-US')} BDT/month). Website Live Chat Widget is exclusively available to <strong>Scale Pro</strong> subscribers ({PLAN_MAP.Scale.monthlyPrice.toLocaleString('en-US')} BDT/month).
+                  </>
+                ) : (
+                  <>
+                    No package is currently active for this workspace. Activate the <strong>Scale Pro</strong> package ({PLAN_MAP.Scale.monthlyPrice.toLocaleString('en-US')} BDT/month) in Billing to unlock the Website Live Chat Widget and all social channels.
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-3">
+              Included in Scale Pro ({PLAN_MAP.Scale.monthlyPrice.toLocaleString('en-US')} BDT / month)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm text-slate-700 dark:text-slate-300">
+              {PLAN_MAP.Scale.features.map((feat) => (
+                <div key={feat} className="flex items-center gap-2">
+                  <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>{feat}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Pay securely via bKash, Nagad, Rocket, Card, or Bank Transfer to unlock immediately.
+            </p>
+            <Button onClick={() => setActiveSection('billing')}>
+              Upgrade to Scale Pro (5,000 BDT/mo)
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const scriptBase = SERVER_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '');
   const wsParam = activeWorkspaceId || 'YOUR_WORKSPACE_ID';
@@ -94,6 +188,19 @@ export function RelayDeskWidget() {
 
   const activeSnippet = snippetTab === 'html' ? htmlSnippet : reactSnippet;
 
+  const handleSaveWidget = async () => {
+    try {
+      await updateWidgetMutation.mutateAsync(widgetConfig);
+      pushToast({ title: 'Live Chat Widget settings saved', variant: 'success' });
+    } catch (err) {
+      pushToast({
+        title: 'Unable to save widget settings',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        variant: 'error',
+      });
+    }
+  };
+
   const handleCopy = () => {
     navigator.clipboard?.writeText(activeSnippet);
     setCopied(true);
@@ -118,13 +225,19 @@ export function RelayDeskWidget() {
 
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-          Website Live Chat Widget
-        </h2>
-        <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-          Customize branding, pre-chat & offline forms, localization, domain allowlists, and install snippets.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            Website Live Chat Widget
+          </h2>
+          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+            Unlocked with Scale Pro. Customize branding, pre-chat & offline forms, localization, domain allowlists, and install snippets.
+          </p>
+        </div>
+        <Button onClick={() => void handleSaveWidget()} disabled={updateWidgetMutation.isPending}>
+          <Save className="h-4 w-4" />
+          {updateWidgetMutation.isPending ? 'Saving...' : 'Save Widget Settings'}
+        </Button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

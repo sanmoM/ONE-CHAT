@@ -1,6 +1,16 @@
 import crypto from 'node:crypto';
 import { isMongoConnected } from '../db';
 import {
+  ALL_SOCIAL_CHANNELS,
+  type ChannelEntitlements,
+  computeRenewalDate,
+  getChannelEntitlements,
+  getPlanDefinition,
+  isSubscriptionActive,
+  PLAN_CATALOG,
+  type PlanId,
+} from '../lib/plans';
+import {
   AgentModel,
   AiBrainEntryModel,
   AiKnowledgeModel,
@@ -44,6 +54,7 @@ import type {
   AutomationWorkflow,
   BillingInvoice,
   ChannelAccount,
+  ChannelType,
   ChatWidgetConfig,
   Contact,
   Conversation,
@@ -117,7 +128,7 @@ function createDefaultHumanBrainEntries(workspaceId: string): Array<AiBrainEntry
 
 const DEFAULT_AI_USAGE: AiUsageMetrics = {
   creditsUsed: 0,
-  creditsLimit: 2000,
+  creditsLimit: PLAN_CATALOG.Starter.aiCreditsLimit,
   repliesGenerated: 0,
   autoResolvedCount: 0,
   summariesGenerated: 0,
@@ -126,16 +137,22 @@ const DEFAULT_AI_USAGE: AiUsageMetrics = {
   intentBreakdown: [],
 };
 
-const DEFAULT_SUBSCRIPTION: SubscriptionState = {
-  planId: 'Starter',
-  cadence: 'monthly',
-  status: 'Active',
-  renewsAt: '',
-  autoRenew: false,
-  cardBrand: '',
-  cardLast4: '',
-  cardExpiry: '',
-};
+function createDefaultSubscription(): SubscriptionState {
+  return {
+    planId: 'Starter',
+    cadence: 'monthly',
+    status: 'Active',
+    currency: 'BDT',
+    renewsAt: computeRenewalDate('monthly'),
+    autoRenew: true,
+    cardBrand: '',
+    cardLast4: '',
+    cardExpiry: '',
+    lastPaidAt: '',
+  };
+}
+
+const DEFAULT_SUBSCRIPTION: SubscriptionState = createDefaultSubscription();
 
 const DEFAULT_WEBHOOK_CONFIG: WebhookEndpointConfig = {
   url: '',
@@ -620,10 +637,12 @@ export const dataStore = {
     if (isMongoConnected()) {
       const doc = await WorkspaceModel.create(created);
       await ensureWorkspaceDefaults(created.id);
+      await this.updateSubscription(created.id, { planId: created.plan });
       return stripMongoMeta(doc.toObject()) as Workspace;
     }
     mem.workspaces.push(created);
     await ensureWorkspaceDefaults(created.id);
+    await this.updateSubscription(created.id, { planId: created.plan });
     return structuredClone(created);
   },
 
@@ -691,12 +710,13 @@ export const dataStore = {
   },
 
   // ---------------- CHANNELS ----------------
-  async listChannels(workspaceId: string): Promise<ChannelAccount[]> {
+  async listChannels(workspaceId: string, includeHidden = false): Promise<ChannelAccount[]> {
     if (isMongoConnected()) {
-      const docs = await ChannelModel.find({
-        workspaceId,
-        type: { $nin: ['facebook', 'telegram'] },
-      })
+      const query: Record<string, any> = { workspaceId };
+      if (!includeHidden) {
+        query.type = { $nin: ['facebook', 'telegram'] };
+      }
+      const docs = await ChannelModel.find(query)
         .sort({ createdAt: -1 })
         .lean<Record<string, any>[]>();
       return stripMongoList(docs).map(({ workspaceId: _w, ...c }) => {
@@ -706,7 +726,11 @@ export const dataStore = {
     }
     return structuredClone(
       mem.channels
-        .filter((c) => c.workspaceId === workspaceId && c.type !== 'facebook' && c.type !== 'telegram')
+        .filter(
+          (c) =>
+            c.workspaceId === workspaceId &&
+            (includeHidden || (c.type !== 'facebook' && c.type !== 'telegram'))
+        )
         .map(({ workspaceId: _w, ...c }) => {
           void _w;
           return c;
@@ -721,7 +745,7 @@ export const dataStore = {
     const isMeta = payload.type === 'whatsapp' || payload.type === 'instagram';
     const isPending = payload.type === 'tiktok' || payload.type === 'linkedin';
     const created: ChannelAccount & { workspaceId: string } = {
-      id: `ch_${Date.now()}`,
+      id: `ch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       workspaceId,
       type: payload.type,
       name: payload.name,
@@ -1922,6 +1946,217 @@ export const dataStore = {
     mem.auditLogs.unshift(item);
   },
 
+  async getWorkspaceSubscription(workspaceId: string): Promise<SubscriptionState> {
+    await ensureWorkspaceDefaults(workspaceId);
+    if (isMongoConnected()) {
+      const subDoc = await SubscriptionModel.findOne({ workspaceId }).lean<Record<string, any>>();
+      if (subDoc) {
+        const { workspaceId: _w, ...rawSub } = stripMongoMeta(subDoc) as any;
+        void _w;
+        return {
+          ...createDefaultSubscription(),
+          ...rawSub,
+          currency: 'BDT',
+          renewsAt: rawSub.renewsAt || computeRenewalDate(rawSub.cadence || 'monthly'),
+        };
+      }
+      const wsDoc = await WorkspaceModel.findOne({ id: workspaceId }).lean<Record<string, any>>();
+      return {
+        ...createDefaultSubscription(),
+        planId:
+          wsDoc?.plan === 'Growth' || wsDoc?.plan === 'Scale' || wsDoc?.plan === 'Starter'
+            ? wsDoc.plan
+            : 'Starter',
+      };
+    }
+    const rawSub = mem.subscriptions.get(workspaceId);
+    if (rawSub) {
+      return {
+        ...createDefaultSubscription(),
+        ...rawSub,
+        currency: 'BDT',
+        renewsAt: rawSub.renewsAt || computeRenewalDate(rawSub.cadence || 'monthly'),
+      };
+    }
+    const ws = mem.workspaces.find((w) => w.id === workspaceId);
+    return {
+      ...createDefaultSubscription(),
+      planId: ws?.plan ?? 'Starter',
+    };
+  },
+
+  async getWorkspacePlan(workspaceId: string): Promise<PlanId> {
+    const sub = await this.getWorkspaceSubscription(workspaceId);
+    return sub.planId;
+  },
+
+  async getWorkspaceChannelEntitlements(workspaceId: string): Promise<ChannelEntitlements> {
+    const sub = await this.getWorkspaceSubscription(workspaceId);
+    return getChannelEntitlements(sub);
+  },
+
+  async getActiveSocialChannelTypes(workspaceId: string): Promise<Set<ChannelType>> {
+    const [channels, msCfg, tgCfg] = await Promise.all([
+      this.listChannels(workspaceId, true),
+      this.getMessengerConfig(workspaceId),
+      this.getTelegramConfig(workspaceId),
+    ]);
+    const active = new Set<ChannelType>();
+    for (const ch of channels) {
+      if (ch.status !== 'disconnected' && ALL_SOCIAL_CHANNELS.includes(ch.type)) {
+        active.add(ch.type);
+      }
+    }
+    const msConfigured = Boolean(
+      msCfg.pageId ||
+        msCfg.pageName ||
+        msCfg.pageAccessToken ||
+        msCfg.verifiedAt ||
+        process.env.MESSENGER_PAGE_ACCESS_TOKEN?.trim()
+    );
+    if (msConfigured && !msCfg.disconnected) {
+      active.add('facebook');
+    }
+    const tgConfigured = Boolean(
+      tgCfg.botToken ||
+        tgCfg.botUsername ||
+        tgCfg.verifiedAt ||
+        process.env.TELEGRAM_BOT_TOKEN?.trim()
+    );
+    if (tgConfigured && !tgCfg.disconnected) {
+      active.add('telegram');
+    }
+    return active;
+  },
+
+  async syncChannelsWithPackage(
+    workspaceId: string,
+    sub: SubscriptionState,
+    opts: { reactivateAllowed?: boolean } = {}
+  ): Promise<void> {
+    const ent = getChannelEntitlements(sub);
+    const [channels, msCfg, tgCfg] = await Promise.all([
+      this.listChannels(workspaceId, true),
+      this.getMessengerConfig(workspaceId),
+      this.getTelegramConfig(workspaceId),
+    ]);
+
+    const msConfigured = Boolean(
+      msCfg.pageId ||
+        msCfg.pageName ||
+        msCfg.pageAccessToken ||
+        msCfg.verifiedAt ||
+        process.env.MESSENGER_PAGE_ACCESS_TOKEN?.trim()
+    );
+    const tgConfigured = Boolean(
+      tgCfg.botToken ||
+        tgCfg.botUsername ||
+        tgCfg.verifiedAt ||
+        process.env.TELEGRAM_BOT_TOKEN?.trim()
+    );
+
+    if (!ent.packageActive) {
+      // No active package: deactivate all channels while preserving credentials/tokens
+      if (isMongoConnected()) {
+        await ChannelModel.updateMany({ workspaceId }, { $set: { status: 'disconnected' } });
+      } else {
+        for (const ch of mem.channels) {
+          if (ch.workspaceId === workspaceId) ch.status = 'disconnected';
+        }
+      }
+      if (!msCfg.disconnected) {
+        await this.updateMessengerConfig(workspaceId, { disconnected: true });
+      }
+      if (!tgCfg.disconnected) {
+        await this.updateTelegramConfig(workspaceId, { disconnected: true });
+      }
+      return;
+    }
+
+    const allowedSet = new Set<ChannelType>(ent.allowedChannelTypes);
+    const usedSocial = new Set<ChannelType>();
+
+    // Helper: check if a social channel fits in the package limit
+    const canKeepSocial = (type: ChannelType): boolean => {
+      if (!allowedSet.has(type)) return false;
+      if (usedSocial.has(type)) return true;
+      if (ent.maxSocialChannels === null || usedSocial.size < ent.maxSocialChannels) {
+        usedSocial.add(type);
+        return true;
+      }
+      return false;
+    };
+
+    // Prioritize configured Messenger & Telegram when reactivating or enforcing limits
+    if (tgConfigured && (opts.reactivateAllowed || !tgCfg.disconnected)) {
+      const keepTg = canKeepSocial('telegram');
+      if (keepTg && tgCfg.disconnected && opts.reactivateAllowed) {
+        await this.updateTelegramConfig(workspaceId, { disconnected: false });
+      } else if (!keepTg && !tgCfg.disconnected) {
+        await this.updateTelegramConfig(workspaceId, { disconnected: true });
+      }
+    }
+
+    if (msConfigured && (opts.reactivateAllowed || !msCfg.disconnected)) {
+      const keepMs = canKeepSocial('facebook');
+      if (keepMs && msCfg.disconnected && opts.reactivateAllowed) {
+        await this.updateMessengerConfig(workspaceId, { disconnected: false });
+      } else if (!keepMs && !msCfg.disconnected) {
+        await this.updateMessengerConfig(workspaceId, { disconnected: true });
+      }
+    }
+
+    // Reconcile stored channel accounts
+    for (const ch of channels) {
+      const isActive = ch.status !== 'disconnected';
+      if (!isActive && !opts.reactivateAllowed) continue;
+
+      let shouldStayActive = false;
+      if (ch.type === 'webchat') {
+        shouldStayActive = ent.widgetAccess;
+      } else if (ALL_SOCIAL_CHANNELS.includes(ch.type)) {
+        shouldStayActive = canKeepSocial(ch.type);
+      } else {
+        shouldStayActive = allowedSet.has(ch.type);
+      }
+
+      if (shouldStayActive && !isActive && opts.reactivateAllowed) {
+        const nextStatus = ch.type === 'tiktok' || ch.type === 'linkedin' ? 'attention' : 'connected';
+        await this.updateChannel(workspaceId, ch.id, { status: nextStatus });
+      } else if (!shouldStayActive && isActive) {
+        await this.updateChannel(workspaceId, ch.id, { status: 'disconnected' });
+      }
+    }
+  },
+
+  async createBillingInvoice(
+    workspaceId: string,
+    invoice: BillingInvoice
+  ): Promise<BillingInvoice> {
+    await ensureWorkspaceDefaults(workspaceId);
+    const record = { ...invoice, currency: 'BDT' as const };
+    if (isMongoConnected()) {
+      await InvoiceModel.create({ ...record, workspaceId });
+      return record;
+    }
+    mem.invoices.unshift({ ...record, workspaceId });
+    return structuredClone(record);
+  },
+
+  async createPaymentTransaction(
+    workspaceId: string,
+    payment: PaymentTransaction
+  ): Promise<PaymentTransaction> {
+    await ensureWorkspaceDefaults(workspaceId);
+    const record = { ...payment, currency: 'BDT' as const };
+    if (isMongoConnected()) {
+      await PaymentTransactionModel.create({ ...record, workspaceId });
+      return record;
+    }
+    mem.payments.unshift({ ...record, workspaceId });
+    return structuredClone(record);
+  },
+
   async getBillingBundle(workspaceId: string): Promise<{
     invoices: BillingInvoice[];
     payments: PaymentTransaction[];
@@ -1931,34 +2166,49 @@ export const dataStore = {
     await ensureWorkspaceDefaults(workspaceId);
     if (isMongoConnected()) {
       const [invDocs, payDocs, subDoc, auditLogs] = await Promise.all([
-        InvoiceModel.find({ workspaceId }).lean<Record<string, any>[]>(),
-        PaymentTransactionModel.find({ workspaceId }).lean<Record<string, any>[]>(),
+        InvoiceModel.find({ workspaceId }).sort({ createdAt: -1 }).lean<Record<string, any>[]>(),
+        PaymentTransactionModel.find({ workspaceId })
+          .sort({ createdAt: -1 })
+          .lean<Record<string, any>[]>(),
         SubscriptionModel.findOne({ workspaceId }).lean<Record<string, any>>(),
         this.listAuditLogs(workspaceId),
       ]);
-      const { workspaceId: _w, ...subscription } = stripMongoMeta(subDoc!) as any;
+      const { workspaceId: _w, ...rawSub } = stripMongoMeta(subDoc!) as any;
       void _w;
+      const subscription: SubscriptionState = {
+        ...createDefaultSubscription(),
+        ...rawSub,
+        currency: 'BDT',
+        renewsAt: rawSub.renewsAt || computeRenewalDate(rawSub.cadence || 'monthly'),
+      };
       return {
         invoices: stripMongoList(invDocs).map(({ workspaceId: _w1, ...i }) => {
           void _w1;
-          return i as BillingInvoice;
+          return { ...i, currency: 'BDT' } as BillingInvoice;
         }),
         payments: stripMongoList(payDocs).map(({ workspaceId: _w2, ...p }) => {
           void _w2;
-          return p as PaymentTransaction;
+          return { ...p, currency: 'BDT' } as PaymentTransaction;
         }),
-        subscription: subscription as SubscriptionState,
+        subscription,
         auditLogs,
       };
     }
 
+    const rawSub = mem.subscriptions.get(workspaceId) ?? createDefaultSubscription();
+    const subscription: SubscriptionState = {
+      ...createDefaultSubscription(),
+      ...rawSub,
+      currency: 'BDT',
+      renewsAt: rawSub.renewsAt || computeRenewalDate(rawSub.cadence || 'monthly'),
+    };
     return {
       invoices: structuredClone(
         mem.invoices
           .filter((i) => i.workspaceId === workspaceId)
           .map(({ workspaceId: _w, ...i }) => {
             void _w;
-            return i;
+            return { ...i, currency: 'BDT' as const };
           })
       ),
       payments: structuredClone(
@@ -1966,10 +2216,10 @@ export const dataStore = {
           .filter((p) => p.workspaceId === workspaceId)
           .map(({ workspaceId: _w, ...p }) => {
             void _w;
-            return p;
+            return { ...p, currency: 'BDT' as const };
           })
       ),
-      subscription: structuredClone(mem.subscriptions.get(workspaceId) ?? DEFAULT_SUBSCRIPTION),
+      subscription: structuredClone(subscription),
       auditLogs: await this.listAuditLogs(workspaceId),
     };
   },
@@ -1979,27 +2229,63 @@ export const dataStore = {
     patch: Partial<SubscriptionState>
   ): Promise<SubscriptionState> {
     await ensureWorkspaceDefaults(workspaceId);
+    const prevSub = await this.getWorkspaceSubscription(workspaceId);
+    const wasActive = isSubscriptionActive(prevSub);
+
+    const normalizedPatch: Partial<SubscriptionState> = {
+      ...patch,
+      currency: 'BDT',
+    };
+    const nextPlanDef = patch.planId ? getPlanDefinition(patch.planId) : null;
+
     if (isMongoConnected()) {
       const doc = await SubscriptionModel.findOneAndUpdate(
         { workspaceId },
-        { $set: patch },
+        { $set: normalizedPatch },
         { new: true }
       ).lean<Record<string, any>>();
-      if (patch.planId) {
-        await WorkspaceModel.updateOne({ id: workspaceId }, { $set: { plan: patch.planId } });
+      if (patch.planId && nextPlanDef) {
+        await Promise.all([
+          WorkspaceModel.updateOne({ id: workspaceId }, { $set: { plan: patch.planId } }),
+          AiUsageModel.updateOne(
+            { workspaceId },
+            { $set: { creditsLimit: nextPlanDef.aiCreditsLimit } }
+          ),
+        ]);
       }
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
-      return rest as SubscriptionState;
+      const updated: SubscriptionState = {
+        ...createDefaultSubscription(),
+        ...rest,
+        currency: 'BDT',
+        renewsAt: rest.renewsAt || computeRenewalDate(rest.cadence || 'monthly'),
+      };
+      const isNowActive = isSubscriptionActive(updated);
+      const reactivateAllowed = (!wasActive && isNowActive) || (patch.planId !== undefined && patch.planId !== prevSub.planId && isNowActive);
+      await this.syncChannelsWithPackage(workspaceId, updated, { reactivateAllowed });
+      return updated;
     }
 
-    const current = mem.subscriptions.get(workspaceId) ?? structuredClone(DEFAULT_SUBSCRIPTION);
-    const updated = { ...current, ...patch };
+    const current = mem.subscriptions.get(workspaceId) ?? createDefaultSubscription();
+    const updated: SubscriptionState = {
+      ...current,
+      ...normalizedPatch,
+      renewsAt:
+        normalizedPatch.renewsAt ||
+        current.renewsAt ||
+        computeRenewalDate(normalizedPatch.cadence || current.cadence || 'monthly'),
+    };
     mem.subscriptions.set(workspaceId, updated);
-    if (patch.planId) {
+    if (patch.planId && nextPlanDef) {
       const ws = mem.workspaces.find((w) => w.id === workspaceId);
       if (ws) ws.plan = patch.planId;
+      const usage = mem.aiUsage.get(workspaceId);
+      if (usage) usage.creditsLimit = nextPlanDef.aiCreditsLimit;
     }
+    const isNowActive = isSubscriptionActive(updated);
+    const reactivateAllowed = (!wasActive && isNowActive) || (patch.planId !== undefined && patch.planId !== prevSub.planId && isNowActive);
+    await this.syncChannelsWithPackage(workspaceId, updated, { reactivateAllowed });
     return structuredClone(updated);
   },
 

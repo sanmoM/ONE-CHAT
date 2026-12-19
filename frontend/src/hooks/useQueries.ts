@@ -16,6 +16,7 @@ import {
 import {
   AiSettings,
   AutomationWorkflow,
+  ChatWidgetConfig,
   Conversation,
   ConversationStatus,
   SubscriptionState,
@@ -40,6 +41,7 @@ export const queryKeys = {
   aiBrain: ['ai-brain'] as const,
   billingAudit: ['billing-audit'] as const,
   settingsDeveloper: ['settings-developer'] as const,
+  widgetConfig: ['widget-config'] as const,
   sessions: ['sessions'] as const,
 };
 
@@ -96,8 +98,13 @@ export function useUpdateConversationMutation() {
   });
 }
 
-export function useChannelsQuery() {
-  return useQuery({ queryKey: queryKeys.channels, queryFn: channelApi.list });
+export function useChannelsQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.channels,
+    queryFn: channelApi.list,
+    enabled,
+    retry: false,
+  });
 }
 
 export function useCreateChannelMutation() {
@@ -135,11 +142,13 @@ export function useConnectMetaSuiteMutation() {
   });
 }
 
-export function useMessengerStateQuery() {
+export function useMessengerStateQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.messengerState,
     queryFn: messengerApi.getState,
-    refetchInterval: 15_000,
+    enabled,
+    retry: false,
+    refetchInterval: enabled ? 15_000 : false,
   });
 }
 
@@ -187,11 +196,13 @@ export function useSyncMessengerMessagesMutation() {
   });
 }
 
-export function useTelegramStateQuery() {
+export function useTelegramStateQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.telegramState,
     queryFn: telegramApi.getState,
-    refetchInterval: 10_000,
+    enabled,
+    retry: false,
+    refetchInterval: enabled ? 10_000 : false,
   });
 }
 
@@ -542,6 +553,27 @@ export function useUpdateSubscriptionMutation() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
       qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+      qc.invalidateQueries({ queryKey: queryKeys.ai });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.widgetConfig });
+    },
+  });
+}
+
+export function useBillingCheckoutMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: billingApi.checkout,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+      qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+      qc.invalidateQueries({ queryKey: queryKeys.ai });
+      qc.invalidateQueries({ queryKey: queryKeys.channels });
+      qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+      qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      qc.invalidateQueries({ queryKey: queryKeys.widgetConfig });
     },
   });
 }
@@ -551,6 +583,25 @@ export function useUpdatePaymentMethodMutation() {
   return useMutation({
     mutationFn: billingApi.updatePaymentMethod,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.billingAudit }),
+  });
+}
+
+export function useWidgetConfigQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.widgetConfig,
+    queryFn: settingsApi.getWidget,
+    enabled,
+    retry: false,
+  });
+}
+
+export function useUpdateWidgetConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (config: ChatWidgetConfig) => settingsApi.updateWidget(config),
+    onSuccess: (updated) => {
+      qc.setQueryData(queryKeys.widgetConfig, updated);
+    },
   });
 }
 

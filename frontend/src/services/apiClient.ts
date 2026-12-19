@@ -16,6 +16,7 @@ import {
   BillingInvoice,
   ChannelAccount,
   ChannelType,
+  ChatWidgetConfig,
   Contact,
   ContactCustomField,
   ContactIdentity,
@@ -775,6 +776,24 @@ export const billingApi = {
     subscription: SubscriptionState;
     auditLogs: AuditLogEntry[];
   }> => httpClient.get('/billing/overview').then((r) => r.data),
+  checkout: (payload: {
+    planId: SubscriptionState['planId'];
+    cadence: SubscriptionState['cadence'];
+    paymentMethod: 'bkash' | 'nagad' | 'rocket' | 'card' | 'bank';
+    senderNumber?: string;
+    transactionId?: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    cardExpiry?: string;
+    billingEmail?: string;
+  }) =>
+    httpClient
+      .post<{
+        subscription: SubscriptionState;
+        invoice: BillingInvoice;
+        payment: PaymentTransaction;
+      }>('/billing/checkout', payload)
+      .then((r) => r.data),
   updateSubscription: (patch: Partial<SubscriptionState>) =>
     httpClient.patch<SubscriptionState>('/billing/subscription', patch).then((r) => r.data),
   updatePaymentMethod: (payload: { cardBrand: string; cardLast4: string; cardExpiry: string }) =>
@@ -792,6 +811,10 @@ export const settingsApi = {
     httpClient.delete(`/settings/api-keys/${id}`).then(() => undefined),
   updateWebhookConfig: (config: WebhookEndpointConfig) =>
     httpClient.put<WebhookEndpointConfig>('/settings/webhooks', config).then((r) => r.data),
+  getWidget: () =>
+    httpClient.get<ChatWidgetConfig>('/settings/widget').then((r) => r.data),
+  updateWidget: (config: ChatWidgetConfig) =>
+    httpClient.put<ChatWidgetConfig>('/settings/widget', config).then((r) => r.data),
   listSessions: () => httpClient.get<ActiveSession[]>('/auth/sessions').then((r) => r.data),
   revokeSession: (sessionId: string) =>
     httpClient.delete<ActiveSession[]>(`/auth/sessions/${sessionId}`).then((r) => r.data),

@@ -1,16 +1,36 @@
 import { useState } from 'react';
-import { CalendarClock, Check, CreditCard, Download, FileText } from 'lucide-react';
+import {
+  Building2,
+  CalendarClock,
+  Check,
+  CreditCard,
+  Download,
+  FileText,
+  Printer,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react';
 import {
   useAgentsQuery,
   useAiBundleQuery,
   useBillingAuditQuery,
+  useBillingCheckoutMutation,
   useChannelsQuery,
   useDashboardQuery,
   useUpdatePaymentMethodMutation,
   useUpdateSubscriptionMutation,
 } from '@/hooks/useQueries';
 import { useAppStore } from '@/store/useAppStore';
-import { BillingInvoice, PaymentTransaction, SubscriptionState } from '@/types';
+import {
+  BillingCadence,
+  formatBdt,
+  getChannelEntitlements,
+  getPlanDefinition,
+  getPlanRank,
+  PLAN_LIST,
+  PlanId,
+} from '@/lib/plans';
+import { BillingInvoice, PaymentTransaction } from '@/types';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { ColumnDef, DataTable } from '@/components/ui/data-table';
@@ -23,65 +43,48 @@ import { Switch } from '@/components/ui/switch';
 import { SegmentedControl, UnderlineTabs } from '@/components/ui/tabs';
 import { cn, downloadCsv } from '@/lib/utils';
 
-const PLANS: Array<{
-  id: SubscriptionState['planId'];
-  audience: string;
-  monthly: number;
-  annual: number;
-  limits: string[];
-}> = [
-  {
-    id: 'Starter',
-    audience: 'For early-stage teams',
-    monthly: 99,
-    annual: 79,
-    limits: [
-      'Up to 5 agent seats',
-      '3 social channels',
-      '2,500 monthly active chats',
-      'Standard reporting',
-    ],
-  },
-  {
-    id: 'Growth',
-    audience: 'For scaling operations',
-    monthly: 299,
-    annual: 249,
-    limits: [
-      'Up to 20 agent seats',
-      'All 6 social channels + Web Chat',
-      '25,000 monthly active chats',
-      'AI Copilot & Automation Builder',
-    ],
-  },
-  {
-    id: 'Scale',
-    audience: 'For multi-region enterprise',
-    monthly: 699,
-    annual: 589,
-    limits: [
-      'Unlimited agent seats',
-      'Custom SLA & dedicated webhook cluster',
-      '150,000 monthly active chats',
-      'SAML SSO & full audit exports',
-    ],
-  },
+type CheckoutMethod = 'bkash' | 'nagad' | 'rocket' | 'card' | 'bank';
+
+const CHECKOUT_METHODS: Array<{ id: CheckoutMethod; label: string; kind: 'mfs' | 'card' | 'bank' }> = [
+  { id: 'bkash', label: 'bKash', kind: 'mfs' },
+  { id: 'nagad', label: 'Nagad', kind: 'mfs' },
+  { id: 'rocket', label: 'Rocket', kind: 'mfs' },
+  { id: 'card', label: 'Card', kind: 'card' },
+  { id: 'bank', label: 'Bank', kind: 'bank' },
 ];
 
 export function BillingPage() {
   const { data, isLoading, isError, error, refetch } = useBillingAuditQuery();
   const { data: dashboard } = useDashboardQuery();
   const { data: agents = [] } = useAgentsQuery();
-  const { data: channels = [] } = useChannelsQuery();
+  const billingEntitlements = getChannelEntitlements(data?.subscription);
+  const { data: channels = [] } = useChannelsQuery(billingEntitlements.packageActive);
   const { data: aiBundle } = useAiBundleQuery();
   const updateSubscription = useUpdateSubscriptionMutation();
+  const checkoutMutation = useBillingCheckoutMutation();
   const updatePaymentMethod = useUpdatePaymentMethodMutation();
   const pushToast = useAppStore((s) => s.pushToast);
+  const currentUser = useAppStore((s) => s.currentUser);
+  const setActiveSection = useAppStore((s) => s.setActiveSection);
 
   const [tab, setTab] = useState<'overview' | 'invoices' | 'payments'>('overview');
   const [selectedInvoice, setSelectedInvoice] = useState<BillingInvoice | null>(null);
-  const [planToConfirm, setPlanToConfirm] = useState<SubscriptionState['planId'] | null>(null);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [deactivateModalOpen, setDeactivateModalOpen] = useState(false);
+
+  // Checkout modal state
+  const [checkoutPlan, setCheckoutPlan] = useState<PlanId | null>(null);
+  const [checkoutCadence, setCheckoutCadence] = useState<BillingCadence>('monthly');
+  const [checkoutMethod, setCheckoutMethod] = useState<CheckoutMethod>('bkash');
+  const [senderNumber, setSenderNumber] = useState('');
+  const [transactionId, setTransactionId] = useState('');
+  const [checkoutError, setCheckoutError] = useState('');
+  const [checkoutCardBrand, setCheckoutCardBrand] = useState('Visa');
+  const [checkoutCardLast4, setCheckoutCardLast4] = useState('');
+  const [checkoutCardExpiry, setCheckoutCardExpiry] = useState('');
+  const [billingEmail, setBillingEmail] = useState('');
+
+  // Saved card modal state
   const [cardModalOpen, setCardModalOpen] = useState(false);
   const [cardBrand, setCardBrand] = useState('Visa');
   const [cardLast4, setCardLast4] = useState('');
@@ -108,31 +111,158 @@ export function BillingPage() {
   }
 
   const { invoices, payments, subscription } = data;
+  const activePlanDef = getPlanDefinition(subscription.planId);
+  const activeSocialChannels = billingEntitlements.packageActive
+    ? channels.filter((c) => c.status !== 'disconnected' && c.type !== 'webchat').length
+    : 0;
 
-  const usageMeters = [
+  const usageMeters: Array<{
+    label: string;
+    used: number;
+    limit: number | null;
+    unlimitedLabel?: string;
+  }> = [
     {
-      label: 'Monthly Active Conversations',
+      label: 'Monthly Active Chats',
       used: dashboard?.totalConversations ?? 0,
-      limit: subscription.planId === 'Starter' ? 2500 : subscription.planId === 'Growth' ? 25000 : 150000,
+      limit: billingEntitlements.packageActive ? activePlanDef.maxMonthlyChats : 0,
+      unlimitedLabel: 'Unlimited',
     },
     {
       label: 'Agent Seats',
       used: agents.length,
-      limit: subscription.planId === 'Starter' ? 5 : subscription.planId === 'Growth' ? 20 : 100,
+      limit: billingEntitlements.packageActive ? activePlanDef.maxAgents : 0,
+      unlimitedLabel: 'Unlimited',
     },
     {
-      label: 'Connected Channels',
-      used: channels.filter((c) => c.status === 'connected').length,
-      limit: subscription.planId === 'Starter' ? 3 : 6,
+      label: 'Social Channels',
+      used: activeSocialChannels,
+      limit: billingEntitlements.maxSocialChannels,
+      unlimitedLabel: 'All channels',
     },
     {
-      label: 'AI Copilot Credits',
+      label: 'AI Support Credits',
       used: aiBundle?.usage.creditsUsed ?? 0,
-      limit:
-        aiBundle?.usage.creditsLimit ??
-        (subscription.planId === 'Starter' ? 2000 : subscription.planId === 'Growth' ? 10000 : 50000),
+      limit: aiBundle?.usage.creditsLimit ?? activePlanDef.aiCreditsLimit,
     },
   ];
+
+  const openCheckout = (planId: PlanId, cadence: BillingCadence = subscription.cadence) => {
+    setCheckoutPlan(planId);
+    setCheckoutCadence(cadence);
+    setCheckoutError('');
+    setSenderNumber('');
+    setTransactionId('');
+    setCheckoutCardBrand(subscription.cardBrand || 'Visa');
+    setCheckoutCardLast4(subscription.cardLast4 || '');
+    setCheckoutCardExpiry(subscription.cardExpiry || '');
+    setBillingEmail(currentUser.email || '');
+  };
+
+  const handleCheckoutSubmit = async () => {
+    if (!checkoutPlan) return;
+    setCheckoutError('');
+
+    if (checkoutMethod === 'bkash' || checkoutMethod === 'nagad' || checkoutMethod === 'rocket') {
+      const cleanPhone = senderNumber.replace(/\s+/g, '');
+      if (!/^(?:\+?880|0)1[3-9]\d{8}$/.test(cleanPhone)) {
+        setCheckoutError(`Enter a valid ${checkoutMethod.toUpperCase()} number (e.g. 01712345678).`);
+        return;
+      }
+      if (transactionId.trim().length < 4) {
+        setCheckoutError(`Enter the ${checkoutMethod.toUpperCase()} Transaction ID (TrxID).`);
+        return;
+      }
+    } else if (checkoutMethod === 'bank') {
+      if (transactionId.trim().length < 4) {
+        setCheckoutError('Enter the Bank Transfer reference number.');
+        return;
+      }
+    } else if (checkoutMethod === 'card') {
+      if (checkoutCardLast4.length !== 4) {
+        setCheckoutError('Enter the last 4 digits of your card.');
+        return;
+      }
+      if (checkoutCardExpiry.trim().length < 4) {
+        setCheckoutError('Enter card expiry date (MM/YYYY).');
+        return;
+      }
+    }
+
+    try {
+      const result = await checkoutMutation.mutateAsync({
+        planId: checkoutPlan,
+        cadence: checkoutCadence,
+        paymentMethod: checkoutMethod,
+        senderNumber: senderNumber.trim() || undefined,
+        transactionId: transactionId.trim() || undefined,
+        cardBrand: checkoutMethod === 'card' ? checkoutCardBrand : undefined,
+        cardLast4: checkoutMethod === 'card' ? checkoutCardLast4 : undefined,
+        cardExpiry: checkoutMethod === 'card' ? checkoutCardExpiry.trim() : undefined,
+        billingEmail: billingEmail.trim() || undefined,
+      });
+
+      const activatedPlan = getPlanDefinition(result.subscription.planId);
+      setCheckoutPlan(null);
+      setSelectedInvoice(result.invoice);
+      pushToast({
+        title: `${activatedPlan.name} Plan activated`,
+        description: `Invoice ${result.invoice.id} paid (${formatBdt(result.invoice.amount)}).`,
+        variant: 'success',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to complete checkout. Please check your details.';
+      setCheckoutError(msg);
+    }
+  };
+
+  const handlePrintInvoice = (inv: BillingInvoice) => {
+    const win = document.createElement('iframe');
+    win.style.position = 'fixed';
+    win.style.right = '0';
+    win.style.bottom = '0';
+    win.style.width = '0';
+    win.style.height = '0';
+    win.style.border = '0';
+    document.body.appendChild(win);
+
+    const escapeHtml = (s: string) =>
+      String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const rowsHtml = inv.lineItems
+      .map(
+        (li) =>
+          `<tr><td style="padding:10px;border-bottom:1px solid #e2e8f0;">${escapeHtml(li.label)}</td><td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:center;">${li.qty}</td><td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:right;">${escapeHtml(formatBdt(li.qty * li.unitPrice))}</td></tr>`
+      )
+      .join('');
+
+    const doc = win.contentWindow?.document;
+    if (doc) {
+      doc.open();
+      doc.write(`<!doctype html><html><head><title>Invoice ${escapeHtml(inv.id)}</title></head><body style="font-family:system-ui,-apple-system,sans-serif;padding:32px;color:#0f172a;max-width:680px;margin:auto;">
+        <h2 style="margin:0 0 4px;">RelayDesk Subscription Invoice</h2>
+        <p style="margin:0 0 24px;color:#64748b;font-size:13px;">Invoice #${escapeHtml(inv.id)} &middot; Issued ${escapeHtml(inv.date)}</p>
+        <p style="font-size:13px;margin:4px 0;"><strong>Billed To:</strong> ${escapeHtml(inv.billingEmail || 'Workspace Admin')}</p>
+        <p style="font-size:13px;margin:4px 0;"><strong>Payment Method:</strong> ${escapeHtml(inv.paymentMethod || `Card ending ${inv.paymentLast4}`)}</p>
+        ${inv.transactionRef ? `<p style="font-size:13px;margin:4px 0;"><strong>Reference / TrxID:</strong> ${escapeHtml(inv.transactionRef)}</p>` : ''}
+        <p style="font-size:13px;margin:4px 0 20px;"><strong>Status:</strong> ${escapeHtml(inv.status)}</p>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead><tr style="background:#f8fafc;"><th style="padding:10px;text-align:left;border-bottom:1px solid #cbd5e1;">Item</th><th style="padding:10px;text-align:center;border-bottom:1px solid #cbd5e1;">Qty</th><th style="padding:10px;text-align:right;border-bottom:1px solid #cbd5e1;">Amount</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div style="margin-top:20px;text-align:right;font-size:16px;font-weight:700;">Total Paid: ${escapeHtml(formatBdt(inv.amount))}</div>
+      </body></html>`);
+      doc.close();
+      win.contentWindow?.focus();
+      win.contentWindow?.print();
+    }
+    setTimeout(() => win.remove(), 2000);
+  };
 
   const invoiceColumns: ColumnDef<BillingInvoice>[] = [
     {
@@ -145,6 +275,15 @@ export function BillingPage() {
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">{inv.description}</p>
         </div>
+      ),
+    },
+    {
+      key: 'method',
+      header: 'Method',
+      render: (inv) => (
+        <span className="text-xs text-slate-600 dark:text-slate-300">
+          {inv.paymentMethod || (inv.paymentLast4 ? `•••• ${inv.paymentLast4}` : '—')}
+        </span>
       ),
     },
     {
@@ -170,7 +309,7 @@ export function BillingPage() {
       align: 'right',
       render: (inv) => (
         <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
-          ${inv.amount.toFixed(2)}
+          {formatBdt(inv.amount)}
         </span>
       ),
     },
@@ -199,9 +338,14 @@ export function BillingPage() {
       key: 'id',
       header: 'Transaction ID',
       render: (p) => (
-        <span className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">
-          {p.id}
-        </span>
+        <div>
+          <p className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">
+            {p.id}
+          </p>
+          {p.reference && (
+            <p className="font-mono text-[11px] text-slate-400">Ref: {p.reference}</p>
+          )}
+        </div>
       ),
     },
     {
@@ -217,7 +361,7 @@ export function BillingPage() {
       key: 'method',
       header: 'Payment Method',
       render: (p) => (
-        <span className="text-xs font-mono text-slate-700 dark:text-slate-300">{p.method}</span>
+        <span className="text-xs text-slate-700 dark:text-slate-300">{p.method}</span>
       ),
     },
     {
@@ -245,11 +389,18 @@ export function BillingPage() {
       align: 'right',
       render: (p) => (
         <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
-          ${p.amount.toFixed(2)}
+          {formatBdt(p.amount)}
         </span>
       ),
     },
   ];
+
+  const selectedPlanDef = checkoutPlan ? getPlanDefinition(checkoutPlan) : null;
+  const checkoutTotal = selectedPlanDef
+    ? checkoutCadence === 'annual'
+      ? selectedPlanDef.annualTotalPrice
+      : selectedPlanDef.monthlyPrice
+    : 0;
 
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-6">
@@ -259,7 +410,7 @@ export function BillingPage() {
             Subscription & Billing
           </h2>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Manage your active plan, cycle usage limits, renewal schedule, payment history, and itemized invoices.
+            All plans billed in BDT. Manage plan upgrades, bKash / Nagad / Rocket / Card checkout, invoices, and Scale Pro Widget access.
           </p>
         </div>
         <SegmentedControl
@@ -270,7 +421,7 @@ export function BillingPage() {
           }}
           options={[
             { id: 'monthly', label: 'Monthly' },
-            { id: 'annual', label: 'Annual (Save 17%)' },
+            { id: 'annual', label: 'Annual (2 Months Free)' },
           ]}
         />
       </div>
@@ -287,61 +438,136 @@ export function BillingPage() {
 
       {tab === 'overview' && (
         <div className="space-y-6">
-          {/* Current Subscription & Renewal Card */}
+          {/* Current Subscription & Usage */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 flex flex-col justify-between gap-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                      Current Subscription · {subscription.planId} Plan
+                      {billingEntitlements.packageActive
+                        ? `Current Plan · ${activePlanDef.name} (${formatBdt(activePlanDef.monthlyPrice)}/mo)`
+                        : 'No Active Package · All Channels Locked'}
                     </h3>
                     <StatusIndicator
-                      tone={subscription.status === 'Active' ? 'success' : 'warning'}
-                      label={subscription.status}
+                      tone={
+                        subscription.status === 'Active'
+                          ? 'success'
+                          : subscription.status === 'Inactive'
+                          ? 'danger'
+                          : 'warning'
+                      }
+                      label={
+                        subscription.status === 'Inactive'
+                          ? 'Inactive'
+                          : subscription.status
+                      }
                     />
                   </div>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                     <CalendarClock className="h-3.5 w-3.5" />
                     <span>
-                      {subscription.autoRenew
-                        ? `Renews automatically on ${subscription.renewsAt || 'current cycle end'}`
+                      {subscription.status === 'Inactive'
+                        ? 'Activate a package below to unlock messaging channels according to your plan.'
+                        : subscription.autoRenew
+                        ? `Renews automatically on ${subscription.renewsAt || 'next cycle'}`
                         : `Scheduled to pause on ${subscription.renewsAt || 'current cycle end'}`}
                     </span>
                   </p>
+                  <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    {billingEntitlements.widgetAccess ? (
+                      <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                        Website Live Chat Widget unlocked{' '}
+                        <button
+                          type="button"
+                          onClick={() => setActiveSection('widget')}
+                          className="underline ml-1 cursor-pointer"
+                        >
+                          Open Widget
+                        </button>
+                      </span>
+                    ) : (
+                      <span>
+                        Website Live Chat Widget requires{' '}
+                        <button
+                          type="button"
+                          onClick={() => openCheckout('Scale', subscription.cadence)}
+                          className="font-semibold text-blue-600 dark:text-blue-400 underline cursor-pointer"
+                        >
+                          Scale Pro (5,000 BDT/mo)
+                        </button>
+                      </span>
+                    )}
+                  </p>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <Switch
-                    checked={subscription.autoRenew}
-                    label="Auto-renew"
-                    onCheckedChange={(autoRenew) => {
-                      updateSubscription.mutate({
-                        autoRenew,
-                        status: autoRenew ? 'Active' : 'Canceling',
-                      });
-                      pushToast({
-                        title: autoRenew ? 'Auto-renewal enabled' : 'Auto-renewal paused',
-                      });
-                    }}
-                  />
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <Button
+                    size="sm"
+                    onClick={() => openCheckout(subscription.planId, subscription.cadence)}
+                  >
+                    {billingEntitlements.packageActive ? 'Pay / Renew Now' : 'Activate Package'}
+                  </Button>
+                  {billingEntitlements.packageActive && (
+                    <Switch
+                      checked={subscription.autoRenew}
+                      label="Auto-renew"
+                      onCheckedChange={(autoRenew) => {
+                        updateSubscription.mutate({
+                          autoRenew,
+                          status: autoRenew ? 'Active' : 'Canceling',
+                        });
+                        pushToast({
+                          title: autoRenew ? 'Auto-renewal enabled' : 'Auto-renewal paused',
+                        });
+                      }}
+                    />
+                  )}
                   {subscription.status === 'Active' ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setCancelModalOpen(true)}
+                      >
+                        Cancel Renewal
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setDeactivateModalOpen(true)}
+                      >
+                        Deactivate Package
+                      </Button>
+                    </>
+                  ) : subscription.status === 'Canceling' ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          updateSubscription.mutate({ status: 'Active', autoRenew: true });
+                          pushToast({ title: 'Subscription renewal reactivated', variant: 'success' });
+                        }}
+                      >
+                        Reactivate
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setDeactivateModalOpen(true)}
+                      >
+                        Deactivate Now
+                      </Button>
+                    </>
+                  ) : (
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => setCancelModalOpen(true)}
+                      onClick={() => openCheckout(subscription.planId, subscription.cadence)}
                     >
-                      Cancel Renewal
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        updateSubscription.mutate({ status: 'Active', autoRenew: true });
-                        pushToast({ title: 'Subscription renewal reactivated', variant: 'success' });
-                      }}
-                    >
-                      Reactivate Renewal
+                      Choose Plan
                     </Button>
                   )}
                 </div>
@@ -349,28 +575,37 @@ export function BillingPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
                 {usageMeters.map((m) => {
-                  const pct = Math.min(100, Math.round((m.used / m.limit) * 100));
+                  const pct =
+                    m.limit === null
+                      ? 12
+                      : Math.min(100, Math.round((m.used / Math.max(1, m.limit)) * 100));
                   return (
                     <div key={m.label} className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex items-center justify-between text-xs gap-2">
                         <span className="text-slate-600 dark:text-slate-300 truncate">
                           {m.label}
                         </span>
-                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                          {pct}%
+                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums shrink-0">
+                          {m.limit === null ? '∞' : `${pct}%`}
                         </span>
                       </div>
                       <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                         <div
                           className={cn(
                             'h-full rounded-full',
-                            pct >= 90 ? 'bg-amber-500' : 'bg-blue-600'
+                            m.limit === null
+                              ? 'bg-emerald-500'
+                              : pct >= 90
+                              ? 'bg-amber-500'
+                              : 'bg-blue-600'
                           )}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
                       <p className="text-[11px] font-mono text-slate-400 tabular-nums">
-                        {m.used.toLocaleString()} / {m.limit.toLocaleString()}
+                        {m.limit === null
+                          ? `${m.used.toLocaleString()} / ${m.unlimitedLabel || 'Unlimited'}`
+                          : `${m.used.toLocaleString()} / ${m.limit.toLocaleString()}`}
                       </p>
                     </div>
                   );
@@ -385,11 +620,11 @@ export function BillingPage() {
                   Default Payment Method
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Tokenized card profile stored by billing provider
+                  Card profile on file (bKash, Nagad, Rocket & Bank supported at checkout)
                 </p>
                 <div className="mt-4 flex items-center gap-3 rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
-                  <CreditCard className="h-5 w-5 text-slate-500" />
-                  <div>
+                  <CreditCard className="h-5 w-5 text-slate-500 shrink-0" />
+                  <div className="min-w-0">
                     {subscription.cardLast4 ? (
                       <>
                         <p className="text-sm font-medium text-slate-900 dark:text-slate-100 font-mono">
@@ -402,10 +637,10 @@ export function BillingPage() {
                     ) : (
                       <>
                         <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                          No payment method on file
+                          No saved card on file
                         </p>
                         <p className="text-xs text-slate-500">
-                          Add a card to enable automatic billing
+                          Pay with bKash, Nagad, Rocket, Bank or save a card
                         </p>
                       </>
                     )}
@@ -413,59 +648,81 @@ export function BillingPage() {
                 </div>
               </div>
               <Button variant="outline" size="sm" onClick={() => setCardModalOpen(true)}>
-                Update Payment Method
+                {subscription.cardLast4 ? 'Update Saved Card' : 'Add Payment Card'}
               </Button>
             </div>
           </div>
 
-          {/* Available Plans (Upgrade / Downgrade) */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {PLANS.map((plan) => {
+          {/* Available Plans (BDT) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {PLAN_LIST.map((plan) => {
               const isCurrent = subscription.planId === plan.id;
-              const price = subscription.cadence === 'monthly' ? plan.monthly : plan.annual;
-              const isUpgrade =
-                (subscription.planId === 'Starter' && plan.id !== 'Starter') ||
-                (subscription.planId === 'Growth' && plan.id === 'Scale');
+              const price =
+                subscription.cadence === 'monthly' ? plan.monthlyPrice : plan.annualMonthlyPrice;
+              const isUpgrade = getPlanRank(plan.id) > getPlanRank(subscription.planId);
+              const isScale = plan.id === 'Scale';
+
               return (
                 <div
                   key={plan.id}
                   className={cn(
                     'rounded-xl border p-5 flex flex-col justify-between gap-5 bg-white dark:bg-slate-900',
-                    isCurrent ? 'border-blue-600' : 'border-slate-200 dark:border-slate-800'
+                    isCurrent
+                      ? 'border-blue-600 ring-1 ring-blue-600/20'
+                      : isScale
+                      ? 'border-slate-300 dark:border-slate-700'
+                      : 'border-slate-200 dark:border-slate-800'
                   )}
                 >
                   <div>
-                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      {plan.audience}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        {plan.audience}
+                      </p>
+                      {isScale && (
+                        <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                          Includes Widget
+                        </span>
+                      )}
+                    </div>
                     <h4 className="mt-1 text-lg font-bold text-slate-900 dark:text-slate-100">
-                      {plan.id}
+                      {plan.name}
                     </h4>
-                    <div className="mt-3 flex items-baseline gap-1">
+                    <div className="mt-3 flex items-baseline gap-1.5">
                       <span className="font-display text-3xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                        ${price}
+                        {price.toLocaleString('en-US')}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        BDT
                       </span>
                       <span className="text-xs text-slate-500">/ month</span>
                     </div>
-                    <ul className="mt-4 space-y-2 text-xs text-slate-600 dark:text-slate-300">
-                      {plan.limits.map((lim) => (
-                        <li key={lim} className="flex items-start gap-2">
+                    {subscription.cadence === 'annual' && (
+                      <p className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+                        Billed {formatBdt(plan.annualTotalPrice)} / year (save{' '}
+                        {formatBdt(plan.monthlyPrice * 12 - plan.annualTotalPrice)})
+                      </p>
+                    )}
+
+                    <ul className="mt-4 space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
+                      {plan.features.map((feat) => (
+                        <li key={feat} className="flex items-start gap-2">
                           <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                          <span>{lim}</span>
+                          <span>{feat}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
+
                   <Button
                     variant={isCurrent ? 'outline' : 'default'}
-                    disabled={isCurrent}
-                    onClick={() => setPlanToConfirm(plan.id)}
+                    onClick={() => openCheckout(plan.id, subscription.cadence)}
                   >
                     {isCurrent
-                      ? 'Current Plan'
+                      ? `Renew ${plan.name}`
                       : isUpgrade
-                      ? `Upgrade to ${plan.id}`
-                      : `Downgrade to ${plan.id}`}
+                      ? `Upgrade to ${plan.name}`
+                      : `Switch to ${plan.name}`}
                   </Button>
                 </div>
               );
@@ -484,7 +741,7 @@ export function BillingPage() {
             <EmptyState
               icon={FileText}
               title="No invoices yet"
-              description="Invoices generated from subscription charges will appear here."
+              description="Complete a plan checkout or renewal to generate your first BDT invoice."
             />
           }
         />
@@ -499,11 +756,192 @@ export function BillingPage() {
             <EmptyState
               icon={CreditCard}
               title="No payments recorded"
-              description="Completed card charges and refunds will appear here."
+              description="Completed bKash, Nagad, Rocket, Card, and Bank payments will appear here."
             />
           }
         />
       )}
+
+      {/* Checkout Dialog */}
+      <Dialog
+        open={Boolean(checkoutPlan && selectedPlanDef)}
+        onClose={() => setCheckoutPlan(null)}
+        title={selectedPlanDef ? `Checkout · ${selectedPlanDef.name} Plan` : 'Plan Checkout'}
+        description="Complete payment to activate your plan, update limits immediately, and generate a paid invoice."
+        maxWidth="max-w-lg"
+      >
+        {selectedPlanDef && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {selectedPlanDef.name} Plan
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {checkoutCadence === 'annual' ? 'Annual billing (12 months)' : 'Monthly billing (30 days)'}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-lg font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums">
+                  {formatBdt(checkoutTotal)}
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCheckoutCadence((c) => (c === 'monthly' ? 'annual' : 'monthly'))
+                  }
+                  className="text-[11px] font-medium text-blue-600 dark:text-blue-400 underline cursor-pointer"
+                >
+                  Switch to {checkoutCadence === 'monthly' ? 'Annual' : 'Monthly'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Select Payment Method
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
+                {CHECKOUT_METHODS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setCheckoutMethod(m.id);
+                      setCheckoutError('');
+                    }}
+                    className={cn(
+                      'flex flex-col items-center justify-center gap-1 rounded-lg border py-2 px-1 text-xs font-medium transition-colors cursor-pointer',
+                      checkoutMethod === m.id
+                        ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-400'
+                    )}
+                  >
+                    {m.kind === 'mfs' ? (
+                      <Smartphone className="h-3.5 w-3.5" />
+                    ) : m.kind === 'card' ? (
+                      <CreditCard className="h-3.5 w-3.5" />
+                    ) : (
+                      <Building2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>{m.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(checkoutMethod === 'bkash' ||
+              checkoutMethod === 'nagad' ||
+              checkoutMethod === 'rocket') && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    {checkoutMethod.toUpperCase()} Number
+                  </label>
+                  <Input
+                    placeholder="017XXXXXXXX"
+                    value={senderNumber}
+                    onChange={(e) => setSenderNumber(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    Transaction ID (TrxID)
+                  </label>
+                  <Input
+                    placeholder="e.g. BL74K2M9PX"
+                    value={transactionId}
+                    onChange={(e) => setTransactionId(e.target.value.toUpperCase())}
+                  />
+                </div>
+              </div>
+            )}
+
+            {checkoutMethod === 'bank' && (
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Bank Transfer / Deposit Reference
+                </label>
+                <Input
+                  placeholder="e.g. CITY-2026-88412"
+                  value={transactionId}
+                  onChange={(e) => setTransactionId(e.target.value)}
+                />
+              </div>
+            )}
+
+            {checkoutMethod === 'card' && (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Card Network</label>
+                  <Select
+                    value={checkoutCardBrand}
+                    onChange={(e) => setCheckoutCardBrand(e.target.value)}
+                  >
+                    <option value="Visa">Visa</option>
+                    <option value="Mastercard">Mastercard</option>
+                    <option value="Amex">American Express</option>
+                  </Select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Last 4 Digits</label>
+                    <Input
+                      maxLength={4}
+                      placeholder="4242"
+                      value={checkoutCardLast4}
+                      onChange={(e) => setCheckoutCardLast4(e.target.value.replace(/\D/g, ''))}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Expiry (MM/YYYY)</label>
+                    <Input
+                      placeholder="08/2028"
+                      value={checkoutCardExpiry}
+                      onChange={(e) => setCheckoutCardExpiry(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Billing Email (for invoice)</label>
+              <Input
+                type="email"
+                placeholder="you@company.com"
+                value={billingEmail}
+                onChange={(e) => setBillingEmail(e.target.value)}
+              />
+            </div>
+
+            {selectedPlanDef.id === 'Scale' && (
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                Activating Scale Pro immediately unlocks the Website Live Chat Widget.
+              </p>
+            )}
+
+            {checkoutError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{checkoutError}</p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button variant="outline" onClick={() => setCheckoutPlan(null)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={checkoutMutation.isPending}
+                onClick={() => void handleCheckoutSubmit()}
+              >
+                {checkoutMutation.isPending
+                  ? 'Processing...'
+                  : `Confirm & Pay ${formatBdt(checkoutTotal)}`}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
 
       {/* Invoice Details Drawer */}
       <Drawer
@@ -518,11 +956,17 @@ export function BillingPage() {
               <div>
                 <p className="text-xs text-slate-500">Billed To</p>
                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {selectedInvoice.billingEmail}
+                  {selectedInvoice.billingEmail || currentUser.email || 'Workspace Owner'}
                 </p>
                 <p className="text-xs font-mono text-slate-500 mt-0.5">
-                  Card ending in •••• {selectedInvoice.paymentLast4}
+                  {selectedInvoice.paymentMethod ||
+                    `Card ending in •••• ${selectedInvoice.paymentLast4}`}
                 </p>
+                {selectedInvoice.transactionRef && (
+                  <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                    Ref / TrxID: {selectedInvoice.transactionRef}
+                  </p>
+                )}
               </div>
               <StatusIndicator
                 tone={selectedInvoice.status === 'Paid' ? 'success' : 'warning'}
@@ -542,7 +986,7 @@ export function BillingPage() {
                       <p className="text-slate-500 tabular-nums">Qty {li.qty}</p>
                     </div>
                     <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                      ${(li.qty * li.unitPrice).toFixed(2)}
+                      {formatBdt(li.qty * li.unitPrice)}
                     </span>
                   </div>
                 ))}
@@ -552,21 +996,29 @@ export function BillingPage() {
             <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
               <div className="flex justify-between text-slate-500">
                 <span>Subtotal</span>
-                <span className="font-mono tabular-nums">${selectedInvoice.subtotal.toFixed(2)}</span>
+                <span className="font-mono tabular-nums">
+                  {formatBdt(selectedInvoice.subtotal)}
+                </span>
               </div>
               <div className="flex justify-between text-slate-500">
-                <span>Estimated Tax</span>
-                <span className="font-mono tabular-nums">${selectedInvoice.tax.toFixed(2)}</span>
+                <span>VAT / Tax</span>
+                <span className="font-mono tabular-nums">{formatBdt(selectedInvoice.tax)}</span>
               </div>
               <div className="flex justify-between text-sm font-bold text-slate-900 dark:text-slate-100 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <span>Total Paid</span>
-                <span className="font-mono tabular-nums">${selectedInvoice.amount.toFixed(2)}</span>
+                <span className="font-mono tabular-nums">
+                  {formatBdt(selectedInvoice.amount)}
+                </span>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-4 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap justify-end gap-2 pt-4 border-t border-slate-100 dark:border-slate-800">
               <Button variant="outline" onClick={() => setSelectedInvoice(null)}>
                 Close
+              </Button>
+              <Button variant="outline" onClick={() => handlePrintInvoice(selectedInvoice)}>
+                <Printer className="h-4 w-4" />
+                Print Receipt
               </Button>
               <Button
                 onClick={() => {
@@ -577,8 +1029,10 @@ export function BillingPage() {
                       Date: selectedInvoice.date,
                       Item: li.label,
                       Qty: li.qty,
-                      UnitPriceUSD: li.unitPrice,
-                      TotalUSD: li.qty * li.unitPrice,
+                      UnitPriceBDT: li.unitPrice,
+                      TotalBDT: li.qty * li.unitPrice,
+                      PaymentMethod: selectedInvoice.paymentMethod || selectedInvoice.paymentLast4,
+                      TransactionRef: selectedInvoice.transactionRef || '',
                     }))
                   );
                   pushToast({
@@ -588,31 +1042,12 @@ export function BillingPage() {
                 }}
               >
                 <Download className="h-4 w-4" />
-                Download Statement
+                Download CSV
               </Button>
             </div>
           </div>
         )}
       </Drawer>
-
-      {/* Plan Upgrade / Downgrade Confirm */}
-      <ConfirmDialog
-        open={Boolean(planToConfirm)}
-        onClose={() => setPlanToConfirm(null)}
-        confirmLabel={`Confirm ${planToConfirm ?? ''} Plan`}
-        title={`Switch workspace to ${planToConfirm ?? ''} Plan?`}
-        description="Seat limits and monthly conversation quotas update immediately on your billing cycle."
-        onConfirm={async () => {
-          if (!planToConfirm) return;
-          await updateSubscription.mutateAsync({ planId: planToConfirm });
-          pushToast({
-            title: `Switched to ${planToConfirm} Plan`,
-            description: `Billing cadence: ${subscription.cadence}.`,
-            variant: 'success',
-          });
-          setPlanToConfirm(null);
-        }}
-      />
 
       {/* Cancel Renewal Confirm */}
       <ConfirmDialog
@@ -629,12 +1064,30 @@ export function BillingPage() {
         }}
       />
 
+      {/* Deactivate Package Immediately Confirm */}
+      <ConfirmDialog
+        open={deactivateModalOpen}
+        onClose={() => setDeactivateModalOpen(false)}
+        destructive
+        confirmLabel="Deactivate Package"
+        title="Deactivate package and lock all channels?"
+        description="All messaging channels (WhatsApp, Instagram, Facebook Messenger, Telegram, TikTok, LinkedIn, and Website Live Chat Widget) will be deactivated immediately until a package is activated again. Saved tokens and credentials remain intact."
+        onConfirm={async () => {
+          await updateSubscription.mutateAsync({ status: 'Inactive', autoRenew: false });
+          pushToast({
+            title: 'Package deactivated',
+            description: 'All channels are now locked until a package is activated.',
+          });
+          setDeactivateModalOpen(false);
+        }}
+      />
+
       {/* Update Payment Method Dialog */}
       <Dialog
         open={cardModalOpen}
         onClose={() => setCardModalOpen(false)}
         title="Update Payment Card"
-        description="Update the billing card metadata synced with your payment processor."
+        description="Save a default payment card profile for your billing workspace."
       >
         <div className="space-y-4">
           <div>

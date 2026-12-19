@@ -13,10 +13,12 @@ import {
 import { ArrowUpRight, Inbox, Plus, Radio } from 'lucide-react';
 import {
   useAgentsQuery,
+  useBillingAuditQuery,
   useChannelsQuery,
   useConversationsQuery,
   useDashboardQuery,
 } from '@/hooks/useQueries';
+import { getChannelEntitlements } from '@/lib/plans';
 import { useAppStore } from '@/store/useAppStore';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -29,7 +31,10 @@ import { formatRelativeTime } from '@/lib/utils';
 
 export function DashboardPage() {
   const { data: metrics, isLoading } = useDashboardQuery();
-  const { data: channels = [] } = useChannelsQuery();
+  const { data: billingData } = useBillingAuditQuery();
+  const { data: channels = [] } = useChannelsQuery(
+    getChannelEntitlements(billingData?.subscription).packageActive
+  );
   const { data: conversations = [] } = useConversationsQuery();
   const { data: agents = [] } = useAgentsQuery();
   const { setActiveSection, setSelectedConversationId, setOnboardingOpen } = useAppStore();
