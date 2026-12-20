@@ -84,48 +84,6 @@ const DEFAULT_AI_SETTINGS: AiSettings = {
   collectLeadInfo: true,
 };
 
-function createDefaultHumanBrainEntries(workspaceId: string): Array<AiBrainEntry & { workspaceId: string }> {
-  const now = new Date().toISOString();
-  return [
-    {
-      id: `br_hum_greet_${workspaceId}`,
-      workspaceId,
-      scope: 'global',
-      kind: 'human_message',
-      title: 'Warm Human Greeting (Bengali / Banglish)',
-      content:
-        'হ্যালো ভাই, কেমন আছেন? আপনার মেসেজের জন্য ধন্যবাদ। বলুন, আপনাকে কীভাবে সাহায্য করতে পারি?',
-      language: 'Bengali',
-      active: true,
-      updatedAt: now,
-    },
-    {
-      id: `br_hum_followup_${workspaceId}`,
-      workspaceId,
-      scope: 'global',
-      kind: 'human_message',
-      title: 'Polite Lead Info Request (Bengali)',
-      content:
-        'আপনার সুবিধার জন্য এবং দ্রুত যোগাযোগ করার জন্য আপনার পুরো নাম, মোবাইল নম্বর আর ইমেইল অ্যাড্রেসটা একটু দিবেন প্লিজ?',
-      language: 'Bengali',
-      active: true,
-      updatedAt: now,
-    },
-    {
-      id: `br_hum_en_${workspaceId}`,
-      workspaceId,
-      scope: 'global',
-      kind: 'human_message',
-      title: 'Friendly Human Check-in & Info Ask (English)',
-      content:
-        'Hi there! Happy to help you with that. So our team can follow up quickly, could you share your name, mobile number, and email?',
-      language: 'English',
-      active: true,
-      updatedAt: now,
-    },
-  ];
-}
-
 const DEFAULT_AI_USAGE: AiUsageMetrics = {
   creditsUsed: 0,
   creditsLimit: PLAN_CATALOG.Starter.aiCreditsLimit,
@@ -399,9 +357,6 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
     if (!mem.telegramConfigs.has(workspaceId)) {
       mem.telegramConfigs.set(workspaceId, defaultTelegramConfig(workspaceId));
     }
-    if (!mem.aiBrainEntries.some((b) => b.workspaceId === workspaceId)) {
-      mem.aiBrainEntries.push(...createDefaultHumanBrainEntries(workspaceId));
-    }
     return;
   }
 
@@ -443,11 +398,23 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
     ),
   ]);
 
-  const existingBrainCount = await AiBrainEntryModel.countDocuments({ workspaceId });
-  if (existingBrainCount === 0) {
-    const defaults = createDefaultHumanBrainEntries(workspaceId);
-    await AiBrainEntryModel.insertMany(defaults, { ordered: false }).catch(() => {});
-  }
+  await AiBrainEntryModel.deleteMany({
+    workspaceId,
+    $or: [
+      {
+        id: `br_hum_greet_${workspaceId}`,
+        title: 'Warm Human Greeting (Bengali / Banglish)',
+      },
+      {
+        id: `br_hum_followup_${workspaceId}`,
+        title: 'Polite Lead Info Request (Bengali)',
+      },
+      {
+        id: `br_hum_en_${workspaceId}`,
+        title: 'Friendly Human Check-in & Info Ask (English)',
+      },
+    ],
+  }).catch(() => {});
 }
 
 export const dataStore = {
