@@ -968,19 +968,31 @@ export function InboxPage() {
                           </p>
                         )}
                         {msg.attachment && msg.attachment.type === 'image' && msg.attachment.url ? (
-                          <a
-                            href={msg.attachment.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="mt-2 block"
-                          >
-                            <img
-                              src={msg.attachment.url}
-                              alt={msg.attachment.name}
-                              referrerPolicy="no-referrer"
-                              className="max-h-60 rounded-lg object-cover border border-black/10 dark:border-white/10"
-                            />
-                          </a>
+                          /^https?:\/\//i.test(msg.attachment.url) ? (
+                            <a
+                              href={msg.attachment.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-2 block"
+                            >
+                              <img
+                                src={msg.attachment.url}
+                                alt={msg.attachment.name}
+                                referrerPolicy="no-referrer"
+                                className="max-h-60 rounded-lg object-cover border border-black/10 dark:border-white/10"
+                              />
+                            </a>
+                          ) : /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(
+                              msg.attachment.url
+                            ) ? (
+                            <div className="mt-2 block">
+                              <img
+                                src={msg.attachment.url}
+                                alt={msg.attachment.name}
+                                className="max-h-60 rounded-lg object-cover border border-black/10 dark:border-white/10"
+                              />
+                            </div>
+                          ) : null
                         ) : msg.attachment ? (
                           <div className="mt-2 flex items-center gap-2 rounded-lg bg-black/10 dark:bg-white/10 px-2.5 py-1.5 text-xs">
                             <Paperclip className="h-3.5 w-3.5 shrink-0" />

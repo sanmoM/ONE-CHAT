@@ -386,6 +386,7 @@ export interface GeneratedAiReplyResult {
   leadUpdated: boolean;
   orderCreated?: EcommerceOrder;
   orderUpdated?: EcommerceOrder;
+  mediaAttachment?: Message['attachment'];
   cancelPrompt?: {
     orderId: string;
     orderNumber: string;
@@ -719,9 +720,11 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       : '',
     ecomActive
       ? [
-          'ECOMMERCE PRODUCT SEARCH & ORDER RULE:',
+          'ECOMMERCE PRODUCT SEARCH, IMAGE, PAYMENT URL & ORDER RULE:',
           '- Whenever the customer asks about any product, price, stock, quantity, size/variant, or details, match it strictly against the Store Product Catalog below and clearly share the exact Product Name, Price (and Sale Price if available), Stock Quantity available, Variants, and key details.',
-          '- NEVER invent a product, price, or stock number that is not listed in the catalog below. If no matching product is found, politely say it is currently unavailable or not found in the catalog.',
+          '- NEVER invent a product, price, stock number, URL, or payment link that is not listed in the catalog below. If no matching product is found, politely say it is currently unavailable or not found in the catalog.',
+          '- PRODUCT IMAGE & LINK RULE: If the customer asks to see a product image/photo/pic (ছবি, ইমেজ, পিক, পিকচার, দেখতে চাই, image, photo, pic), set productMediaIntent.sendImage to true and productMediaIntent.productId to the matching Product ID. Also share the Product URL (if listed) and external Image URL (if it starts with http/https). NEVER paste raw base64 data: URLs into text.',
+          '- PRODUCT PAYMENT URL RULE: If the customer wants to pay for a product or asks for a payment link/URL (পেমেন্ট, পেইমেন্ট, payment, pay, pay link, কিভাবে টাকা দিবো, online pay), ALWAYS reply with that matched product exact Payment URL (if listed in the catalog).',
           '- If the customer wants to ORDER a product: first verify the requested quantity is available in stock. Then check if we have ALL required order details: (1) exact Product ID and Quantity, (2) Customer Full Name, (3) Mobile Number, (4) Full Delivery Address.',
           '- If ANY of those order details are missing, set shouldCreateOrder to false and politely ask ONLY for the missing details in the customer language.',
           '- Only when the customer clearly confirms they want to place the order AND all required details (Product ID, Quantity, Name, Mobile Number, Delivery Address) are known (either from saved record or conversation), set shouldCreateOrder to true and fill orderIntent accurately. Do NOT write a fake order number yourself — our server will automatically create the real order and append the official Order Confirmation receipt to your reply.',
@@ -847,6 +850,16 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
                   },
                   required: ['shouldCreateOrder'],
                 },
+                productMediaIntent: {
+                  type: 'object',
+                  description:
+                    'Set sendImage=true and productId when the customer asks to see a product photo/image/pic.',
+                  properties: {
+                    sendImage: { type: 'boolean' },
+                    productId: { type: 'string' },
+                  },
+                  required: ['sendImage'],
+                },
               }
             : {}),
           ...(customerOrders.length > 0
@@ -899,6 +912,13 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       }
     | undefined;
 
+  let productMediaIntent:
+    | {
+        sendImage?: boolean;
+        productId?: string;
+      }
+    | undefined;
+
   try {
     const parsed = JSON.parse(rawText) as {
       reply?: unknown;
@@ -908,6 +928,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       userNote?: unknown;
       orderIntent?: typeof orderIntent;
       cancelIntent?: typeof cancelIntent;
+      productMediaIntent?: typeof productMediaIntent;
     };
     if (typeof parsed.reply === 'string') reply = parsed.reply;
     if (typeof parsed.extractedName === 'string') extractedName = parsed.extractedName.trim();
@@ -919,6 +940,9 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     }
     if (parsed.cancelIntent && typeof parsed.cancelIntent === 'object') {
       cancelIntent = parsed.cancelIntent;
+    }
+    if (parsed.productMediaIntent && typeof parsed.productMediaIntent === 'object') {
+      productMediaIntent = parsed.productMediaIntent;
     }
   } catch {
     reply = rawText;
@@ -1138,11 +1162,92 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     }
   }
 
+  let mediaAttachment: Message['attachment'] | undefined;
+  if (ecomActive && productSearch) {
+    const asksForImage =
+      /(image|photo|pic|picture|img|ছবি|ইমেজ|পিক|পিকচার|ফটো|দেখান|দেখতে\s*চাই)/i.test(
+        latestRawText
+      );
+    const asksForPaymentUrl =
+      /(payment|pay\s*link|pay\s*url|checkout|online\s*pay|পেইমেন্ট|পেমেন্ট|টাকা\s*(?:পাঠাবো|দিবো|দিতে)|কিভাবে\s*পে|পেমেন্ট\s*লিংক|লিংক\s*দিন)/i.test(
+        latestRawText
+      );
+    const asksForProductUrl =
+      /(link|url|website|page|লিংক|ইউআরএল|ওয়েবসাইট)/i.test(latestRawText);
+
+    const requestedProdId = productMediaIntent?.productId?.trim();
+    const primaryMatch =
+      (requestedProdId
+        ? ecommerceProducts.find((p) => p.id === requestedProdId && p.active)
+        : undefined) ||
+      productSearch.matches[0] ||
+      (orderCreated
+        ? ecommerceProducts.find((p) => p.id === orderCreated!.items[0]?.productId)
+        : undefined);
+
+    if (primaryMatch) {
+      const shouldAttachImage =
+        Boolean(productMediaIntent?.sendImage || asksForImage) &&
+        Boolean(primaryMatch.imageUrl?.trim());
+      if (shouldAttachImage && primaryMatch.imageUrl) {
+        const cleanImgUrl = primaryMatch.imageUrl.trim();
+        const isDataUri = /^data:image\/(jpeg|png|webp|gif);base64,/i.test(cleanImgUrl);
+        const isHttpImg = /^https?:\/\//i.test(cleanImgUrl);
+        if (isDataUri || isHttpImg) {
+          const approxBytes = isDataUri
+            ? Math.round((cleanImgUrl.length - cleanImgUrl.indexOf(',') - 1) * 0.75)
+            : 0;
+          const sizeLabel =
+            approxBytes > 0
+              ? approxBytes >= 1024 * 1024
+                ? `${(approxBytes / (1024 * 1024)).toFixed(1)} MB`
+                : `${Math.max(1, Math.round(approxBytes / 1024))} KB`
+              : 'Product image';
+          const extMatch = cleanImgUrl.match(/^data:image\/(jpeg|png|webp|gif);/i);
+          const ext = extMatch ? (extMatch[1] === 'jpeg' ? 'jpg' : extMatch[1]) : 'jpg';
+          mediaAttachment = {
+            type: 'image',
+            name: `${primaryMatch.name.slice(0, 60)}.${ext}`,
+            url: cleanImgUrl,
+            size: sizeLabel,
+          };
+          if (isHttpImg && !reply.includes(cleanImgUrl)) {
+            const label = isBengaliReply ? 'প্রোডাক্ট ইমেজ লিংক' : 'Product Image URL';
+            reply = stripAsterisks(`${reply}\n${label}: ${cleanImgUrl}`);
+          }
+        }
+      }
+
+      if (
+        (asksForImage || asksForProductUrl) &&
+        primaryMatch.productUrl &&
+        /^https?:\/\//i.test(primaryMatch.productUrl) &&
+        !reply.includes(primaryMatch.productUrl)
+      ) {
+        const label = isBengaliReply ? 'প্রোডাক্ট লিংক' : 'Product URL';
+        reply = stripAsterisks(`${reply}\n${label}: ${primaryMatch.productUrl}`);
+      }
+
+      if (
+        (asksForPaymentUrl || Boolean(orderCreated)) &&
+        primaryMatch.paymentUrl &&
+        /^https?:\/\//i.test(primaryMatch.paymentUrl) &&
+        !reply.includes(primaryMatch.paymentUrl)
+      ) {
+        const label = isBengaliReply
+          ? `${primaryMatch.name} পেমেন্ট লিংক`
+          : `${primaryMatch.name} Payment URL`;
+        reply = stripAsterisks(`${reply}\n${label}: ${primaryMatch.paymentUrl}`);
+      }
+    }
+  }
+
   return {
     replyText: reply,
     leadUpdated,
     orderCreated,
     orderUpdated,
+    mediaAttachment,
     cancelPrompt,
     extracted: {
       name: safeNameToPersist || orderCreated?.customerName || undefined,

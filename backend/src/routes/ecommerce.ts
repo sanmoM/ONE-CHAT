@@ -7,6 +7,7 @@ import {
   fetchPaymentsFromApi,
   fetchProductsFromStore,
   sanitizeHttpUrl,
+  sanitizeProductImageUrl,
   searchPaymentsByQuery,
   searchProductsByKeyword,
 } from '../services/ecommerceService';
@@ -21,6 +22,16 @@ const optionalHttpUrl = z
   .default('')
   .refine((val) => !val || Boolean(sanitizeHttpUrl(val)), {
     message: 'URL must start with https:// or http://',
+  });
+
+const optionalImageSource = z
+  .string()
+  .trim()
+  .max(2_400_000)
+  .optional()
+  .default('')
+  .refine((val) => !val || Boolean(sanitizeProductImageUrl(val)), {
+    message: 'Product image must be a valid https:// / http:// URL or JPEG/PNG/WebP/GIF image upload (max 1.5 MB).',
   });
 
 const configUpdateSchema = z.object({
@@ -56,8 +67,9 @@ const productCreateSchema = z.object({
   stock: z.coerce.number().int().min(0, 'Stock must be 0 or greater').max(1_000_000),
   unit: z.string().trim().max(24).optional().default('pcs'),
   variants: z.array(z.string().trim().max(60)).max(30).optional().default([]),
-  imageUrl: optionalHttpUrl,
+  imageUrl: optionalImageSource,
   productUrl: optionalHttpUrl,
+  paymentUrl: optionalHttpUrl,
   keywords: z.array(z.string().trim().max(60)).max(40).optional().default([]),
   active: z.boolean().optional().default(true),
 });
@@ -228,8 +240,9 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     const workspaceId = getWorkspaceId(req);
     const created = await dataStore.createEcommerceProduct(workspaceId, {
       ...parsed.data,
-      imageUrl: sanitizeHttpUrl(parsed.data.imageUrl),
+      imageUrl: sanitizeProductImageUrl(parsed.data.imageUrl),
       productUrl: sanitizeHttpUrl(parsed.data.productUrl),
+      paymentUrl: sanitizeHttpUrl(parsed.data.paymentUrl),
       source: 'manual',
     });
     io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'products' });
@@ -247,8 +260,9 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     const mapped: Array<Omit<EcommerceProduct, 'id' | 'updatedAt'>> = parsed.data.products.map(
       (p) => ({
         ...p,
-        imageUrl: sanitizeHttpUrl(p.imageUrl),
+        imageUrl: sanitizeProductImageUrl(p.imageUrl),
         productUrl: sanitizeHttpUrl(p.productUrl),
+        paymentUrl: sanitizeHttpUrl(p.paymentUrl),
         source: 'import',
       })
     );
@@ -288,10 +302,13 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     const patch = {
       ...parsed.data,
       ...(parsed.data.imageUrl !== undefined
-        ? { imageUrl: sanitizeHttpUrl(parsed.data.imageUrl) }
+        ? { imageUrl: sanitizeProductImageUrl(parsed.data.imageUrl) }
         : {}),
       ...(parsed.data.productUrl !== undefined
         ? { productUrl: sanitizeHttpUrl(parsed.data.productUrl) }
+        : {}),
+      ...(parsed.data.paymentUrl !== undefined
+        ? { paymentUrl: sanitizeHttpUrl(parsed.data.paymentUrl) }
         : {}),
     };
     const updated = await dataStore.updateEcommerceProduct(workspaceId, id, patch);

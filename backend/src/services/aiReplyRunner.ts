@@ -129,6 +129,7 @@ export async function dispatchAiReplyToConversation(params: {
   let orderCreated: EcommerceOrder | undefined;
   let orderUpdated: EcommerceOrder | undefined;
   let cancelPrompt: { orderId: string; orderNumber: string; isBengali: boolean } | undefined;
+  let mediaAttachment: Message['attachment'] | undefined;
   try {
     const gen = await generateConversationAiReplyWithLeadCapture({
       workspaceId,
@@ -143,6 +144,7 @@ export async function dispatchAiReplyToConversation(params: {
     orderCreated = gen.orderCreated;
     orderUpdated = gen.orderUpdated;
     cancelPrompt = gen.cancelPrompt;
+    mediaAttachment = gen.mediaAttachment;
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to generate AI reply.';
     return { ok: false, statusCode: 502, error: message };
@@ -175,41 +177,101 @@ export async function dispatchAiReplyToConversation(params: {
     } else {
       try {
         const replyToMsgId = extractTelegramReplyToId(chatId, targetMessageId);
-        const tgResp = await fetch(
-          `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              chat_id: chatId,
-              text: replyText,
-              ...(replyToMsgId ? { reply_to_message_id: replyToMsgId } : {}),
-              ...(cancelPrompt
-                ? {
-                    reply_markup: {
-                      inline_keyboard: [
-                        [
-                          { text: 'হ্যাঁ (Yes)', callback_data: `cancel_yes:${cancelPrompt.orderId}` },
-                          { text: 'না (No)', callback_data: `cancel_no:${cancelPrompt.orderId}` },
-                        ],
-                      ],
-                    },
-                  }
-                : {}),
-            }),
+        let photoSent = false;
+        if (mediaAttachment && mediaAttachment.type === 'image' && mediaAttachment.url) {
+          const imgUrl = mediaAttachment.url.trim();
+          const dataMatch = imgUrl.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,(.+)$/i);
+          if (dataMatch) {
+            const mime = dataMatch[1].toLowerCase();
+            const buf = Buffer.from(dataMatch[2], 'base64');
+            const fd = new FormData();
+            fd.append('chat_id', chatId);
+            fd.append('photo', new Blob([buf], { type: mime }), mediaAttachment.name || 'product.jpg');
+            if (replyText.length <= 1000 && !cancelPrompt) {
+              fd.append('caption', replyText);
+            }
+            if (replyToMsgId) {
+              fd.append('reply_to_message_id', String(replyToMsgId));
+            }
+            const photoResp = await fetch(
+              `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendPhoto`,
+              { method: 'POST', body: fd }
+            );
+            const photoJson = (await photoResp.json()) as {
+              ok?: boolean;
+              result?: { message_id?: number };
+            };
+            if (photoResp.ok && photoJson.ok && photoJson.result?.message_id) {
+              photoSent = true;
+              delivered = true;
+              externalMsgId = `tg_${chatId}_${photoJson.result.message_id}`;
+              await dataStore.markTelegramMessageSeen(workspaceId, externalMsgId);
+            }
+          } else if (/^https?:\/\//i.test(imgUrl)) {
+            const photoResp = await fetch(
+              `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendPhoto`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  chat_id: chatId,
+                  photo: imgUrl,
+                  ...(replyText.length <= 1000 && !cancelPrompt ? { caption: replyText } : {}),
+                  ...(replyToMsgId ? { reply_to_message_id: replyToMsgId } : {}),
+                }),
+              }
+            );
+            const photoJson = (await photoResp.json()) as {
+              ok?: boolean;
+              result?: { message_id?: number };
+            };
+            if (photoResp.ok && photoJson.ok && photoJson.result?.message_id) {
+              photoSent = true;
+              delivered = true;
+              externalMsgId = `tg_${chatId}_${photoJson.result.message_id}`;
+              await dataStore.markTelegramMessageSeen(workspaceId, externalMsgId);
+            }
           }
-        );
-        const tgJson = (await tgResp.json()) as {
-          ok?: boolean;
-          description?: string;
-          result?: { message_id?: number };
-        };
-        if (tgResp.ok && tgJson.ok && tgJson.result?.message_id) {
-          delivered = true;
-          externalMsgId = `tg_${chatId}_${tgJson.result.message_id}`;
-          await dataStore.markTelegramMessageSeen(workspaceId, externalMsgId);
-        } else {
-          warning = tgJson.description || `Telegram Bot API returned HTTP ${tgResp.status}`;
+        }
+
+        const shouldSendText = !photoSent || replyText.length > 1000 || Boolean(cancelPrompt);
+        if (shouldSendText) {
+          const tgResp = await fetch(
+            `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                chat_id: chatId,
+                text: replyText,
+                ...(replyToMsgId ? { reply_to_message_id: replyToMsgId } : {}),
+                ...(cancelPrompt
+                  ? {
+                      reply_markup: {
+                        inline_keyboard: [
+                          [
+                            { text: 'হ্যাঁ (Yes)', callback_data: `cancel_yes:${cancelPrompt.orderId}` },
+                            { text: 'না (No)', callback_data: `cancel_no:${cancelPrompt.orderId}` },
+                          ],
+                        ],
+                      },
+                    }
+                  : {}),
+              }),
+            }
+          );
+          const tgJson = (await tgResp.json()) as {
+            ok?: boolean;
+            description?: string;
+            result?: { message_id?: number };
+          };
+          if (tgResp.ok && tgJson.ok && tgJson.result?.message_id) {
+            delivered = true;
+            externalMsgId = `tg_${chatId}_${tgJson.result.message_id}`;
+            await dataStore.markTelegramMessageSeen(workspaceId, externalMsgId);
+          } else {
+            warning = tgJson.description || `Telegram Bot API returned HTTP ${tgResp.status}`;
+          }
         }
       } catch (err) {
         warning = err instanceof Error ? err.message : 'Failed to reach Telegram Bot API';
@@ -222,6 +284,7 @@ export async function dispatchAiReplyToConversation(params: {
       senderType: 'ai',
       senderName: 'RelayDesk AI',
       content: replyText,
+      attachment: mediaAttachment,
       deliveryStatus: delivered ? 'delivered' : 'sent',
       channel: 'telegram',
       createdAt: nowIso,
@@ -267,6 +330,27 @@ export async function dispatchAiReplyToConversation(params: {
       try {
         const url = new URL('https://graph.facebook.com/v21.0/me/messages');
         url.searchParams.set('access_token', pageToken);
+        if (
+          mediaAttachment &&
+          mediaAttachment.type === 'image' &&
+          mediaAttachment.url &&
+          /^https?:\/\//i.test(mediaAttachment.url)
+        ) {
+          await fetch(url.toString(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              recipient: { id: psid },
+              messaging_type: 'RESPONSE',
+              message: {
+                attachment: {
+                  type: 'image',
+                  payload: { url: mediaAttachment.url, is_reusable: true },
+                },
+              },
+            }),
+          }).catch(() => {});
+        }
         const fbResp = await fetch(url.toString(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -316,6 +400,7 @@ export async function dispatchAiReplyToConversation(params: {
       senderType: 'ai',
       senderName: 'RelayDesk AI',
       content: replyText,
+      attachment: mediaAttachment,
       deliveryStatus: delivered ? 'delivered' : 'sent',
       channel: 'facebook',
       createdAt: nowIso,
@@ -349,6 +434,7 @@ export async function dispatchAiReplyToConversation(params: {
     senderType: 'ai',
     senderName: 'RelayDesk AI',
     content: replyText,
+    attachment: mediaAttachment,
   });
   await dataStore.recordAiUsage(workspaceId, { isAutoReply, kind: 'reply' });
   if (targetMsg) {

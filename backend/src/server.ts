@@ -98,7 +98,7 @@ async function startServer() {
 
   app.use(
     express.json({
-      limit: '1mb',
+      limit: '4mb',
       verify: (req, _res, buf) => {
         (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
       },

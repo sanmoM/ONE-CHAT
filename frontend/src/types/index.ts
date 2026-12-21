@@ -552,6 +552,7 @@ export interface EcommerceProduct {
   variants: string[];
   imageUrl?: string;
   productUrl?: string;
+  paymentUrl?: string;
   keywords: string[];
   active: boolean;
   source: 'manual' | 'sync' | 'import';

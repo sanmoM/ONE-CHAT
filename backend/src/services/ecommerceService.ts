@@ -167,6 +167,24 @@ export function sanitizeHttpUrl(raw?: string): string {
   }
 }
 
+const SAFE_IMAGE_DATA_URI_RX = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_PRODUCT_IMAGE_DATA_URI_LEN = 2_400_000;
+
+export function sanitizeProductImageUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:')) {
+    if (
+      trimmed.length <= MAX_PRODUCT_IMAGE_DATA_URI_LEN &&
+      SAFE_IMAGE_DATA_URI_RX.test(trimmed)
+    ) {
+      return trimmed;
+    }
+    return '';
+  }
+  return sanitizeHttpUrl(trimmed);
+}
+
 export function isPrivateOrReservedIp(ip: string): boolean {
   const normalized = ip.toLowerCase();
   if (normalized === '::1' || normalized === '0:0:0:0:0:0:0:1') return true;
@@ -420,11 +438,22 @@ export async function fetchProductsFromStore(
           stock: Math.floor(totalStock),
           unit: 'pcs',
           variants: variantsList.slice(0, 20),
-          imageUrl: sanitizeHttpUrl(r.image?.src || r.images?.[0]?.src),
+          imageUrl: sanitizeProductImageUrl(r.image?.src || r.images?.[0]?.src),
           productUrl: sanitizeHttpUrl(
             config.storeUrl && r.handle
               ? `${config.storeUrl.replace(/\/+$/, '')}/products/${r.handle}`
               : ''
+          ),
+          paymentUrl: sanitizeHttpUrl(
+            String(
+              r.paymentUrl ||
+                r.payment_url ||
+                r.checkoutUrl ||
+                r.checkout_url ||
+                r.payUrl ||
+                r.pay_url ||
+                ''
+            )
           ),
           keywords: String(r.tags || '')
             .split(',')
@@ -487,8 +516,19 @@ export async function fetchProductsFromStore(
         stock,
         unit: String(r.unit || 'pcs').trim() || 'pcs',
         variants: rawVariants.slice(0, 20),
-        imageUrl: sanitizeHttpUrl(typeof imageCandidate === 'string' ? imageCandidate : ''),
+        imageUrl: sanitizeProductImageUrl(typeof imageCandidate === 'string' ? imageCandidate : ''),
         productUrl: sanitizeHttpUrl(String(r.permalink || r.url || r.productUrl || '')),
+        paymentUrl: sanitizeHttpUrl(
+          String(
+            r.paymentUrl ||
+              r.payment_url ||
+              r.checkoutUrl ||
+              r.checkout_url ||
+              r.payUrl ||
+              r.pay_url ||
+              ''
+          )
+        ),
         keywords: rawKeywords.slice(0, 20),
         active: r.status ? String(r.status).toLowerCase() !== 'draft' : r.active !== false,
         source: 'sync',
@@ -530,7 +570,13 @@ export function formatProductsForAiPrompt(
       p.category ? `Category: ${p.category}` : '',
       p.variants.length ? `Variants: ${p.variants.join(', ')}` : '',
       p.description ? `Details: ${p.description.slice(0, 320)}` : '',
-      p.productUrl ? `Link: ${p.productUrl}` : '',
+      p.imageUrl
+        ? p.imageUrl.startsWith('data:')
+          ? 'Image Available: YES (stored in database — send via image attachment when asked)'
+          : `Image URL: ${p.imageUrl}`
+        : '',
+      p.productUrl ? `Product URL: ${p.productUrl}` : '',
+      p.paymentUrl ? `Payment URL: ${p.paymentUrl}` : '',
     ].filter(Boolean);
     return `- ${parts.join(' | ')}`;
   });

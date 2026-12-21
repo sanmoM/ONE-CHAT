@@ -614,6 +614,7 @@ const EcommerceProductSchema = new Schema(
     variants: { type: [String], default: [] },
     imageUrl: { type: String, default: '' },
     productUrl: { type: String, default: '' },
+    paymentUrl: { type: String, default: '' },
     keywords: { type: [String], default: [] },
     active: { type: Boolean, default: true },
     source: { type: String, enum: ['manual', 'sync', 'import'], default: 'manual' },

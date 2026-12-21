@@ -6,6 +6,8 @@ import {
   Edit3,
   ExternalLink,
   Globe,
+  ImagePlus,
+  Link2,
   MessageSquareText,
   Package,
   PackagePlus,
@@ -15,6 +17,7 @@ import {
   ShoppingBag,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   useCreateEcommercePaymentMutation,
@@ -104,6 +107,17 @@ function isSafeHttpUrl(url?: string): boolean {
   } catch {
     return false;
   }
+}
+
+const SAFE_IMAGE_DATA_URI_RX = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeImageSrc(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('data:')) {
+    return SAFE_IMAGE_DATA_URI_RX.test(trimmed);
+  }
+  return isSafeHttpUrl(trimmed);
 }
 
 function isPrivateLanUrl(url?: string): boolean {
@@ -219,8 +233,10 @@ export function EcommercePage() {
   const [pKeywords, setPKeywords] = useState('');
   const [pImageUrl, setPImageUrl] = useState('');
   const [pProductUrl, setPProductUrl] = useState('');
+  const [pPaymentUrl, setPPaymentUrl] = useState('');
   const [pDescription, setPDescription] = useState('');
   const [pActive, setPActive] = useState(true);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importText, setImportText] = useState('');
@@ -321,6 +337,7 @@ export function EcommercePage() {
     setPKeywords('');
     setPImageUrl('');
     setPProductUrl('');
+    setPPaymentUrl('');
     setPDescription('');
     setPActive(true);
     setProductModalOpen(true);
@@ -339,9 +356,78 @@ export function EcommercePage() {
     setPKeywords(p.keywords.join(', '));
     setPImageUrl(p.imageUrl || '');
     setPProductUrl(p.productUrl || '');
+    setPPaymentUrl(p.paymentUrl || '');
     setPDescription(p.description || '');
     setPActive(p.active);
     setProductModalOpen(true);
+  };
+
+  const handleProductImageUpload = async (file?: File | null) => {
+    if (!file) return;
+    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+    if (!allowed.has(file.type)) {
+      pushToast({ title: 'Upload a JPG, PNG, WebP, or GIF image', variant: 'error' });
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      pushToast({ title: 'Image file must be under 8 MB', variant: 'error' });
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Failed to read image file'));
+        reader.onload = () => {
+          const rawResult = typeof reader.result === 'string' ? reader.result : '';
+          if (file.type === 'image/gif' && rawResult.length <= 2_000_000) {
+            resolve(rawResult);
+            return;
+          }
+          const img = new Image();
+          img.onerror = () => reject(new Error('Invalid image file'));
+          img.onload = () => {
+            const maxDim = 960;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const w = Math.max(1, Math.round(img.width * scale));
+            const h = Math.max(1, Math.round(img.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawResult);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, w, h);
+            const mime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+            let compressed = canvas.toDataURL(mime, 0.82);
+            if (compressed.length > 2_000_000 && mime === 'image/png') {
+              compressed = canvas.toDataURL('image/jpeg', 0.82);
+            }
+            if (compressed.length > 2_200_000) {
+              compressed = canvas.toDataURL('image/jpeg', 0.65);
+            }
+            resolve(compressed);
+          };
+          img.src = rawResult;
+        };
+        reader.readAsDataURL(file);
+      });
+      if (!SAFE_IMAGE_DATA_URI_RX.test(dataUrl) || dataUrl.length > 2_400_000) {
+        pushToast({ title: 'Image is too large after compression. Try a smaller image.', variant: 'error' });
+        return;
+      }
+      setPImageUrl(dataUrl);
+      pushToast({ title: 'Product image ready — click Update/Save Product to store it' });
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : 'Failed to load image',
+        variant: 'error',
+      });
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleSaveProduct = async () => {
@@ -373,6 +459,7 @@ export function EcommercePage() {
       keywords: splitCommaList(pKeywords),
       imageUrl: pImageUrl.trim(),
       productUrl: pProductUrl.trim(),
+      paymentUrl: pPaymentUrl.trim(),
       description: pDescription.trim(),
       active: pActive,
     };
@@ -1068,7 +1155,7 @@ export function EcommercePage() {
                     <tr key={p.id} className={p.active ? '' : 'opacity-60'}>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          {isSafeHttpUrl(p.imageUrl) ? (
+                          {isSafeImageSrc(p.imageUrl) ? (
                             <img
                               src={p.imageUrl}
                               alt={p.name}
@@ -1087,6 +1174,17 @@ export function EcommercePage() {
                               {p.sku ? `SKU: ${p.sku}` : p.source}
                               {p.variants.length ? ` · ${p.variants.join(', ')}` : ''}
                             </p>
+                            {isSafeHttpUrl(p.paymentUrl) && (
+                              <a
+                                href={p.paymentUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400 max-w-[240px] truncate"
+                              >
+                                <Link2 className="h-3 w-3 shrink-0" />
+                                Payment URL
+                              </a>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -1695,22 +1793,85 @@ export function EcommercePage() {
               placeholder="hoodie, হুডি, kalo hoodie, winter jacket"
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium mb-1">Image URL</label>
-              <Input
-                value={pImageUrl}
-                onChange={(e) => setPImageUrl(e.target.value)}
-                placeholder="https://..."
-              />
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/50 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              {isSafeImageSrc(pImageUrl) ? (
+                <div className="relative h-16 w-16 shrink-0">
+                  <img
+                    src={pImageUrl}
+                    alt={pName || 'Product preview'}
+                    className="h-16 w-16 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPImageUrl('')}
+                    aria-label="Remove product image"
+                    className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white shadow hover:bg-rose-700 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-slate-400 dark:border-slate-700 dark:bg-slate-950">
+                  <ImagePlus className="h-5 w-5" />
+                </div>
+              )}
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <label className="block text-xs font-medium">
+                  Product Image (saved to database for AI inbox replies)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800">
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingImage ? 'Processing...' : 'Upload Image'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      className="hidden"
+                      disabled={uploadingImage}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleProductImageUpload(file);
+                      }}
+                    />
+                  </label>
+                  <span className="text-[11px] text-slate-500">JPG, PNG, WebP, or GIF</span>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Image URL</label>
+                <Input
+                  value={pImageUrl.startsWith('data:') ? '' : pImageUrl}
+                  onChange={(e) => setPImageUrl(e.target.value)}
+                  placeholder={
+                    pImageUrl.startsWith('data:')
+                      ? 'Uploaded image saved in database'
+                      : 'https://...'
+                  }
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Product Page URL</label>
+                <Input
+                  value={pProductUrl}
+                  onChange={(e) => setPProductUrl(e.target.value)}
+                  placeholder="https://..."
+                />
+              </div>
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Product Page URL</label>
+              <label className="block text-xs font-medium mb-1">Product Payment URL</label>
               <Input
-                value={pProductUrl}
-                onChange={(e) => setPProductUrl(e.target.value)}
-                placeholder="https://..."
+                value={pPaymentUrl}
+                onChange={(e) => setPPaymentUrl(e.target.value)}
+                placeholder="https://pay.yourstore.com/product/..."
               />
+              <p className="mt-1 text-[11px] text-slate-500">
+                When a customer asks to pay for this product, AI automatically replies with this payment URL.
+              </p>
             </div>
           </div>
           <div>
