@@ -566,8 +566,157 @@ export const MessengerConfigModel =
 export const MessengerWebhookLogModel =
   mongoose.models.MessengerWebhookLog ||
   mongoose.model('MessengerWebhookLog', MessengerWebhookLogSchema);
+const EcommerceConfigSchema = new Schema(
+  {
+    workspaceId: { type: String, required: true, unique: true },
+    enabled: { type: Boolean, default: true },
+    storeName: { type: String, default: '' },
+    storeUrl: { type: String, default: '' },
+    platform: {
+      type: String,
+      enum: ['manual', 'woocommerce', 'shopify', 'custom'],
+      default: 'manual',
+    },
+    apiBaseUrl: { type: String, default: '' },
+    apiKey: { type: String, default: '' },
+    apiSecret: { type: String, default: '' },
+    currency: { type: String, default: 'BDT' },
+    deliveryChargeInside: { type: Number, default: 60 },
+    deliveryChargeOutside: { type: Number, default: 120 },
+    cashOnDelivery: { type: Boolean, default: true },
+    autoConfirmOrders: { type: Boolean, default: true },
+    autoReduceStock: { type: Boolean, default: true },
+    advancePaymentNumber: { type: String, default: '01870988047' },
+    paymentApiUrl: { type: String, default: '' },
+    paymentApiKey: { type: String, default: '' },
+    lastPaymentSyncAt: { type: String, default: '' },
+    lastPaymentSyncStatus: { type: String, default: '' },
+    lastSyncedAt: { type: String, default: '' },
+    lastSyncStatus: { type: String, default: '' },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+
+const EcommerceProductSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    sku: { type: String, default: '' },
+    name: { type: String, required: true },
+    description: { type: String, default: '' },
+    category: { type: String, default: 'General' },
+    price: { type: Number, required: true },
+    salePrice: { type: Number, default: null },
+    currency: { type: String, default: 'BDT' },
+    stock: { type: Number, default: 0 },
+    unit: { type: String, default: 'pcs' },
+    variants: { type: [String], default: [] },
+    imageUrl: { type: String, default: '' },
+    productUrl: { type: String, default: '' },
+    keywords: { type: [String], default: [] },
+    active: { type: Boolean, default: true },
+    source: { type: String, enum: ['manual', 'sync', 'import'], default: 'manual' },
+    externalId: { type: String, default: '' },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+EcommerceProductSchema.index({ workspaceId: 1, externalId: 1 });
+
+const EcommerceOrderItemSchema = new Schema(
+  {
+    productId: { type: String, required: true },
+    productName: { type: String, required: true },
+    sku: { type: String, default: '' },
+    quantity: { type: Number, required: true },
+    unitPrice: { type: Number, required: true },
+    variant: { type: String, default: '' },
+    lineTotal: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const EcommerceOrderSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    orderNumber: { type: String, required: true, index: true },
+    conversationId: { type: String, default: '' },
+    contactId: { type: String, default: '' },
+    channel: { type: String, default: 'webchat' },
+    source: { type: String, enum: ['ai', 'manual'], default: 'ai' },
+    customerName: { type: String, required: true },
+    customerPhone: { type: String, required: true },
+    customerEmail: { type: String, default: '' },
+    deliveryAddress: { type: String, required: true },
+    city: { type: String, default: '' },
+    items: { type: [EcommerceOrderItemSchema], default: [] },
+    subtotal: { type: Number, required: true },
+    deliveryCharge: { type: Number, required: true },
+    total: { type: Number, required: true },
+    currency: { type: String, default: 'BDT' },
+    paymentMethod: {
+      type: String,
+      enum: ['COD', 'bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'],
+      default: 'COD',
+    },
+    status: {
+      type: String,
+      enum: ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled'],
+      default: 'Confirmed',
+    },
+    cancellationRequestedAt: { type: String, default: '' },
+    note: { type: String, default: '' },
+    createdAt: { type: String, required: true },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+
+const EcommercePaymentRecordSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    paymentId: { type: String, required: true, index: true },
+    orderNumber: { type: String, default: '' },
+    customerName: { type: String, required: true },
+    customerPhone: { type: String, required: true, index: true },
+    amount: { type: Number, required: true },
+    currency: { type: String, default: 'BDT' },
+    method: {
+      type: String,
+      enum: ['COD', 'bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'],
+      default: 'bKash',
+    },
+    status: {
+      type: String,
+      enum: ['Paid', 'Pending', 'Failed', 'Refunded'],
+      default: 'Paid',
+    },
+    reference: { type: String, default: '' },
+    note: { type: String, default: '' },
+    source: { type: String, enum: ['demo', 'sync', 'manual'], default: 'manual' },
+    paidAt: { type: String, required: true },
+    createdAt: { type: String, required: true },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+EcommercePaymentRecordSchema.index({ workspaceId: 1, paymentId: 1 });
+
 export const TelegramConfigModel =
   mongoose.models.TelegramConfig || mongoose.model('TelegramConfig', TelegramConfigSchema);
 export const TelegramWebhookLogModel =
   mongoose.models.TelegramWebhookLog ||
   mongoose.model('TelegramWebhookLog', TelegramWebhookLogSchema);
+export const EcommerceConfigModel =
+  mongoose.models.EcommerceConfig || mongoose.model('EcommerceConfig', EcommerceConfigSchema);
+export const EcommerceProductModel =
+  mongoose.models.EcommerceProduct || mongoose.model('EcommerceProduct', EcommerceProductSchema);
+export const EcommerceOrderModel =
+  mongoose.models.EcommerceOrder || mongoose.model('EcommerceOrder', EcommerceOrderSchema);
+export const EcommercePaymentRecordModel =
+  mongoose.models.EcommercePaymentRecord ||
+  mongoose.model('EcommercePaymentRecord', EcommercePaymentRecordSchema);
+

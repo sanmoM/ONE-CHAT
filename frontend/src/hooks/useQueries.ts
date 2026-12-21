@@ -5,6 +5,7 @@ import {
   billingApi,
   channelApi,
   contactApi,
+  ecommerceApi,
   inboxApi,
   messengerApi,
   ngrokApi,
@@ -39,6 +40,7 @@ export const queryKeys = {
   executions: ['workflow-executions'] as const,
   ai: ['ai'] as const,
   aiBrain: ['ai-brain'] as const,
+  ecommerce: ['ecommerce'] as const,
   billingAudit: ['billing-audit'] as const,
   settingsDeveloper: ['settings-developer'] as const,
   widgetConfig: ['widget-config'] as const,
@@ -642,5 +644,132 @@ export function useRevokeSessionMutation() {
   return useMutation({
     mutationFn: settingsApi.revokeSession,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.sessions }),
+  });
+}
+
+export function useEcommerceOverviewQuery() {
+  return useQuery({
+    queryKey: queryKeys.ecommerce,
+    queryFn: ecommerceApi.getOverview,
+  });
+}
+
+export function useUpdateEcommerceConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.updateConfig,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useSyncEcommerceProductsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.syncProducts,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useCreateEcommerceProductMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.createProduct,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useUpdateEcommerceProductMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.updateProduct,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useDeleteEcommerceProductMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.deleteProduct,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useImportEcommerceProductsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.importProducts,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useSeedDemoEcommerceProductsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.seedDemoProducts,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useCreateEcommerceOrderMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.createOrder,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useUpdateEcommerceOrderStatusMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.updateOrderStatus,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useUpdateEcommerceCancelRequestMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.updateOrderCancelRequest,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useDeleteEcommerceOrderMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.deleteOrder,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useCreateEcommercePaymentMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.createPayment,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useSeedDemoEcommercePaymentsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.seedDemoPayments,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useSyncEcommercePaymentsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.syncPayments,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useDeleteEcommercePaymentMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.deletePayment,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
   });
 }

@@ -22,6 +22,10 @@ import {
   ChannelModel,
   ContactModel,
   ConversationModel,
+  EcommerceConfigModel,
+  EcommerceOrderModel,
+  EcommercePaymentRecordModel,
+  EcommerceProductModel,
   InvoiceModel,
   MessengerConfigModel,
   MessengerWebhookLogModel,
@@ -59,6 +63,15 @@ import type {
   Contact,
   Conversation,
   DashboardMetrics,
+  EcommerceConfig,
+  EcommerceOrder,
+  EcommerceOrderItem,
+  EcommerceOrderStatus,
+  EcommercePaymentMethod,
+  EcommercePaymentRecord,
+  EcommercePaymentRecordStatus,
+  EcommerceProduct,
+  EcommercePublicConfig,
   MessengerWebhookLogEntry,
   PaymentTransaction,
   SubscriptionState,
@@ -237,7 +250,349 @@ const mem = {
   messengerLogs: [] as Array<MessengerWebhookLogEntry & { workspaceId: string }>,
   telegramConfigs: new Map<string, StoredTelegramConfig>(),
   telegramLogs: [] as Array<TelegramWebhookLogEntry & { workspaceId: string }>,
+  ecommerceConfigs: new Map<string, EcommerceConfig>(),
+  ecommerceProducts: [] as Array<EcommerceProduct & { workspaceId: string }>,
+  ecommerceOrders: [] as Array<EcommerceOrder & { workspaceId: string }>,
+  ecommercePayments: [] as Array<EcommercePaymentRecord & { workspaceId: string }>,
+  ecommerceSeededWorkspaces: new Set<string>(),
 };
+
+function createDefaultEcommerceConfig(): EcommerceConfig {
+  return {
+    enabled: false,
+    storeName: '',
+    storeUrl: '',
+    platform: 'manual',
+    apiBaseUrl: '',
+    apiKey: '',
+    apiSecret: '',
+    currency: 'BDT',
+    deliveryChargeInside: 60,
+    deliveryChargeOutside: 120,
+    cashOnDelivery: true,
+    autoConfirmOrders: true,
+    autoReduceStock: true,
+    advancePaymentNumber: '01870988047',
+    paymentApiUrl: '',
+    paymentApiKey: '',
+    lastPaymentSyncAt: '',
+    lastPaymentSyncStatus: '',
+    lastSyncedAt: '',
+    lastSyncStatus: '',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function createDemoEcommerceConfig(): EcommerceConfig {
+  return {
+    ...createDefaultEcommerceConfig(),
+    enabled: true,
+    storeName: 'Demo Fashion & Tech Store',
+    currency: 'BDT',
+    deliveryChargeInside: 60,
+    deliveryChargeOutside: 120,
+    cashOnDelivery: true,
+    autoConfirmOrders: true,
+    autoReduceStock: true,
+  };
+}
+
+function createDemoEcommerceProducts(): Array<Omit<EcommerceProduct, 'id' | 'updatedAt'>> {
+  return [
+    {
+      sku: 'HD-BLK-01',
+      name: 'Premium Black Hoodie',
+      description: 'Heavyweight 320 GSM brushed cotton fleece hoodie with adjustable drawstring hood and kangaroo pocket.',
+      category: 'Fashion',
+      price: 1500,
+      salePrice: 1250,
+      currency: 'BDT',
+      stock: 25,
+      unit: 'pcs',
+      variants: ['M', 'L', 'XL'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['hoodie', 'হুডি', 'black hoodie', 'kalo hoodie', 'শীতের হুডি', 'winter jacket'],
+      active: true,
+      source: 'import',
+    },
+    {
+      sku: 'EB-PRO-02',
+      name: 'Wireless Earbuds Pro (ANC)',
+      description: 'Active noise cancelling TWS Bluetooth 5.3 earbuds with 24-hour charging case and crisp bass.',
+      category: 'Electronics',
+      price: 2200,
+      salePrice: 1850,
+      currency: 'BDT',
+      stock: 14,
+      unit: 'pcs',
+      variants: ['White', 'Black'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['earbuds', 'airpods', 'ইয়ারবাড', 'এয়ারপড', 'bluetooth headphone', 'tws'],
+      active: true,
+      source: 'import',
+    },
+    {
+      sku: 'PJ-COT-03',
+      name: 'Classic Cotton Panjabi',
+      description: 'Breathable 100% Egyptian cotton slim-fit panjabi with subtle embroidered collar for festive and daily wear.',
+      category: 'Fashion',
+      price: 1800,
+      salePrice: 1490,
+      currency: 'BDT',
+      stock: 18,
+      unit: 'pcs',
+      variants: ['38', '40', '42', '44'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['panjabi', 'পাঞ্জাবি', 'cotton panjabi', 'eid panjabi', 'white panjabi', 'সাদা পাঞ্জাবি'],
+      active: true,
+      source: 'import',
+    },
+    {
+      sku: 'SW-ULT-04',
+      name: 'Smart Watch Ultra 2',
+      description: 'AMOLED display smartwatch with Bluetooth calling, heart-rate and SpO2 monitor, IP68 water resistance.',
+      category: 'Gadgets',
+      price: 3500,
+      salePrice: 2950,
+      currency: 'BDT',
+      stock: 4,
+      unit: 'pcs',
+      variants: ['Black', 'Orange', 'Silver'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['smart watch', 'smartwatch', 'ঘড়ি', 'স্মার্ট ওয়াচ', 'watch', 'fitness tracker'],
+      active: true,
+      source: 'import',
+    },
+    {
+      sku: 'WL-LTH-05',
+      name: 'Genuine Leather Wallet',
+      description: 'Handcrafted full-grain cowhide bi-fold wallet with 8 card slots, ID window, and double cash compartment.',
+      category: 'Accessories',
+      price: 950,
+      salePrice: 790,
+      currency: 'BDT',
+      stock: 35,
+      unit: 'pcs',
+      variants: ['Brown', 'Black'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['wallet', 'মানিব্যাগ', 'leather wallet', 'money bag', 'চামড়ার মানিব্যাগ'],
+      active: true,
+      source: 'import',
+    },
+    {
+      sku: 'SH-RUN-06',
+      name: "Men's Running Sneakers",
+      description: 'Lightweight breathable mesh running shoes with cushioned EVA sole for everyday comfort and gym use.',
+      category: 'Footwear',
+      price: 2800,
+      salePrice: null,
+      currency: 'BDT',
+      stock: 9,
+      unit: 'pairs',
+      variants: ['40', '41', '42', '43'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['shoes', 'sneaker', 'জুতা', 'running shoe', 'sports shoe', 'স্নিকার্স'],
+      active: true,
+      source: 'import',
+    },
+    {
+      sku: 'HN-SUN-07',
+      name: 'Organic Honey (Sundarban 500g)',
+      description: '100% raw, unfiltered Sundarban natural honey collected directly from local honey hunters.',
+      category: 'Grocery',
+      price: 900,
+      salePrice: 750,
+      currency: 'BDT',
+      stock: 30,
+      unit: 'jars',
+      variants: ['500g', '1kg'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['honey', 'মধু', 'sundarban honey', 'সুন্দরবনের মধু', 'organic honey', 'modhu'],
+      active: true,
+      source: 'import',
+    },
+    {
+      sku: 'KB-MEC-08',
+      name: 'Mechanical Gaming Keyboard',
+      description: 'Compact 87-key TKL mechanical keyboard with RGB backlighting, hot-swappable switches, and braided USB-C cable.',
+      category: 'Electronics',
+      price: 3200,
+      salePrice: null,
+      currency: 'BDT',
+      stock: 0,
+      unit: 'pcs',
+      variants: ['Blue Switch', 'Red Switch'],
+      imageUrl: '',
+      productUrl: '',
+      keywords: ['keyboard', 'কীবোর্ড', 'gaming keyboard', 'mechanical keyboard', 'rgb keyboard'],
+      active: true,
+      source: 'import',
+    },
+  ];
+}
+
+function createDemoEcommercePayments(): Array<
+  Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
+> {
+  const now = Date.now();
+  const hoursAgo = (h: number) => new Date(now - h * 3600 * 1000).toISOString();
+  return [
+    {
+      paymentId: 'PAY-BK-1001',
+      orderNumber: 'ORD-DEMO-101',
+      customerName: 'Rahim Uddin',
+      customerPhone: '01711223344',
+      amount: 1310,
+      currency: 'BDT',
+      method: 'bKash',
+      status: 'Paid',
+      reference: 'Sent to 01870988047',
+      note: 'Advance payment for Premium Black Hoodie (L)',
+      source: 'demo',
+      paidAt: hoursAgo(2),
+    },
+    {
+      paymentId: 'PAY-NG-1002',
+      orderNumber: 'ORD-DEMO-102',
+      customerName: 'Nusrat Jahan',
+      customerPhone: '01822334455',
+      amount: 1910,
+      currency: 'BDT',
+      method: 'Nagad',
+      status: 'Paid',
+      reference: 'Sent to 01870988047',
+      note: 'Full payment for Wireless Earbuds Pro (ANC)',
+      source: 'demo',
+      paidAt: hoursAgo(6),
+    },
+    {
+      paymentId: 'PAY-RK-1003',
+      orderNumber: 'ORD-DEMO-103',
+      customerName: 'Tanvir Hasan',
+      customerPhone: '01933445566',
+      amount: 3070,
+      currency: 'BDT',
+      method: 'Rocket',
+      status: 'Pending',
+      reference: 'Sent to 01870988047',
+      note: 'Awaiting manual verification for Smart Watch Ultra 2',
+      source: 'demo',
+      paidAt: hoursAgo(12),
+    },
+    {
+      paymentId: 'PAY-CD-1004',
+      orderNumber: 'ORD-DEMO-104',
+      customerName: 'Farhana Akter',
+      customerPhone: '01644556677',
+      amount: 2860,
+      currency: 'BDT',
+      method: 'Card',
+      status: 'Paid',
+      reference: 'Visa ending 4242',
+      note: "Men's Running Sneakers (Size 41)",
+      source: 'demo',
+      paidAt: hoursAgo(24),
+    },
+    {
+      paymentId: 'PAY-BK-1005',
+      orderNumber: 'ORD-DEMO-105',
+      customerName: 'Sajib Ahmed',
+      customerPhone: '01555667788',
+      amount: 850,
+      currency: 'BDT',
+      method: 'bKash',
+      status: 'Refunded',
+      reference: 'Refunded via 01870988047',
+      note: 'Order cancelled — refund sent back to customer',
+      source: 'demo',
+      paidAt: hoursAgo(38),
+    },
+    {
+      paymentId: 'PAY-NG-1006',
+      orderNumber: 'ORD-DEMO-106',
+      customerName: 'Mehedi Karim',
+      customerPhone: '01766778899',
+      amount: 1550,
+      currency: 'BDT',
+      method: 'Nagad',
+      status: 'Failed',
+      reference: 'Gateway timeout',
+      note: 'Payment attempt failed, customer requested retry',
+      source: 'demo',
+      paidAt: hoursAgo(50),
+    },
+    {
+      paymentId: 'PAY-BN-1007',
+      orderNumber: 'ORD-DEMO-107',
+      customerName: 'Sadia Islam',
+      customerPhone: '01877889900',
+      amount: 4500,
+      currency: 'BDT',
+      method: 'Bank',
+      status: 'Paid',
+      reference: 'City Bank Transfer #CB9921',
+      note: 'Bulk order of Classic Cotton Panjabi (3 pcs)',
+      source: 'demo',
+      paidAt: hoursAgo(72),
+    },
+    {
+      paymentId: 'PAY-BK-1008',
+      orderNumber: 'ORD-DEMO-108',
+      customerName: 'Ariful Haque',
+      customerPhone: '01988990011',
+      amount: 2560,
+      currency: 'BDT',
+      method: 'bKash',
+      status: 'Paid',
+      reference: 'Sent to 01870988047',
+      note: 'Two hoodies delivered to Mirpur, Dhaka',
+      source: 'demo',
+      paidAt: hoursAgo(96),
+    },
+  ];
+}
+
+function maskSecret(val?: string): string {
+  const clean = (val || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '••••••';
+  return `${clean.slice(0, 3)}••••${clean.slice(-3)}`;
+}
+
+export function toPublicEcommerceConfig(cfg: EcommerceConfig): EcommercePublicConfig {
+  return {
+    enabled: cfg.enabled,
+    storeName: cfg.storeName,
+    storeUrl: cfg.storeUrl,
+    platform: cfg.platform,
+    apiBaseUrl: cfg.apiBaseUrl,
+    hasApiKey: Boolean(cfg.apiKey && cfg.apiKey.trim()),
+    maskedApiKey: maskSecret(cfg.apiKey),
+    hasApiSecret: Boolean(cfg.apiSecret && cfg.apiSecret.trim()),
+    currency: cfg.currency || 'BDT',
+    deliveryChargeInside: Number(cfg.deliveryChargeInside ?? 60),
+    deliveryChargeOutside: Number(cfg.deliveryChargeOutside ?? 120),
+    cashOnDelivery: cfg.cashOnDelivery !== false,
+    autoConfirmOrders: cfg.autoConfirmOrders !== false,
+    autoReduceStock: cfg.autoReduceStock !== false,
+    advancePaymentNumber: (cfg.advancePaymentNumber || '01870988047').trim(),
+    paymentApiUrl: cfg.paymentApiUrl || '',
+    hasPaymentApiKey: Boolean(cfg.paymentApiKey && cfg.paymentApiKey.trim()),
+    maskedPaymentApiKey: maskSecret(cfg.paymentApiKey),
+    lastPaymentSyncAt: cfg.lastPaymentSyncAt || '',
+    lastPaymentSyncStatus: cfg.lastPaymentSyncStatus || '',
+    lastSyncedAt: cfg.lastSyncedAt || '',
+    lastSyncStatus: cfg.lastSyncStatus || '',
+    updatedAt: cfg.updatedAt,
+  };
+}
 
 function defaultMessengerConfig(workspaceId: string): StoredMessengerConfig {
   return {
@@ -295,17 +650,14 @@ async function syncLeadInfoToContact(
   contactId: string,
   profile: AiUserProfile
 ): Promise<void> {
-  const hasAny = profile.collectedName || profile.collectedPhone || profile.collectedEmail;
+  const hasAny = profile.collectedPhone || profile.collectedEmail;
   if (!hasAny) return;
 
+  // Permanent social media name rule: never overwrite contact.name from chat/AI lead capture.
   if (isMongoConnected()) {
     const contact = await ContactModel.findOne({ id: contactId, workspaceId });
     if (!contact) return;
     let changed = false;
-    if (profile.collectedName && (isPlaceholderContactValue(contact.name) || contact.name !== profile.collectedName)) {
-      contact.name = profile.collectedName;
-      changed = true;
-    }
     if (profile.collectedPhone && contact.phone !== profile.collectedPhone) {
       contact.phone = profile.collectedPhone;
       changed = true;
@@ -322,9 +674,6 @@ async function syncLeadInfoToContact(
 
   const contact = mem.contacts.find((c) => c.id === contactId && c.workspaceId === workspaceId);
   if (!contact) return;
-  if (profile.collectedName && (isPlaceholderContactValue(contact.name) || contact.name !== profile.collectedName)) {
-    contact.name = profile.collectedName;
-  }
   if (profile.collectedPhone) {
     contact.phone = profile.collectedPhone;
   }
@@ -356,6 +705,33 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
     }
     if (!mem.telegramConfigs.has(workspaceId)) {
       mem.telegramConfigs.set(workspaceId, defaultTelegramConfig(workspaceId));
+    }
+    if (!mem.ecommerceSeededWorkspaces.has(workspaceId)) {
+      mem.ecommerceSeededWorkspaces.add(workspaceId);
+      if (!mem.ecommerceConfigs.has(workspaceId)) {
+        mem.ecommerceConfigs.set(workspaceId, createDemoEcommerceConfig());
+      }
+      const nowIso = new Date().toISOString();
+      const demoProducts = createDemoEcommerceProducts();
+      demoProducts.forEach((p, idx) => {
+        const id = `prod_demo_${idx + 1}_${workspaceId}`;
+        if (!mem.ecommerceProducts.some((item) => item.workspaceId === workspaceId && item.id === id)) {
+          mem.ecommerceProducts.push({ ...p, id, workspaceId, updatedAt: nowIso });
+        }
+      });
+      const demoPayments = createDemoEcommercePayments();
+      demoPayments.forEach((pay, idx) => {
+        const id = `pay_demo_${idx + 1}_${workspaceId}`;
+        if (!mem.ecommercePayments.some((item) => item.workspaceId === workspaceId && item.id === id)) {
+          mem.ecommercePayments.push({
+            ...pay,
+            id,
+            workspaceId,
+            createdAt: pay.paidAt,
+            updatedAt: nowIso,
+          });
+        }
+      });
     }
     return;
   }
@@ -397,6 +773,31 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
       { upsert: true }
     ),
   ]);
+
+  const existingEcomConfigCount = await EcommerceConfigModel.countDocuments({ workspaceId });
+  if (existingEcomConfigCount === 0) {
+    const nowIso = new Date().toISOString();
+    await EcommerceConfigModel.updateOne(
+      { workspaceId },
+      { $setOnInsert: { workspaceId, ...createDemoEcommerceConfig(), updatedAt: nowIso } },
+      { upsert: true }
+    );
+    const demoDocs = createDemoEcommerceProducts().map((p, idx) => ({
+      ...p,
+      id: `prod_demo_${idx + 1}_${workspaceId}`,
+      workspaceId,
+      updatedAt: nowIso,
+    }));
+    await EcommerceProductModel.insertMany(demoDocs, { ordered: false }).catch(() => {});
+    const demoPayDocs = createDemoEcommercePayments().map((pay, idx) => ({
+      ...pay,
+      id: `pay_demo_${idx + 1}_${workspaceId}`,
+      workspaceId,
+      createdAt: pay.paidAt,
+      updatedAt: nowIso,
+    }));
+    await EcommercePaymentRecordModel.insertMany(demoPayDocs, { ordered: false }).catch(() => {});
+  }
 
   await AiBrainEntryModel.deleteMany({
     workspaceId,
@@ -1223,9 +1624,17 @@ export const dataStore = {
     patch: Partial<Contact>
   ): Promise<Contact | null> {
     if (isMongoConnected()) {
+      const existing = await ContactModel.findOne({ id: contactId, workspaceId }).lean<
+        Record<string, any>
+      >();
+      if (!existing) return null;
+      const safePatch: Partial<Contact> = { ...patch };
+      if (!isPlaceholderContactValue(existing.name)) {
+        delete safePatch.name;
+      }
       const doc = await ContactModel.findOneAndUpdate(
         { id: contactId, workspaceId },
-        { $set: patch },
+        { $set: safePatch },
         { new: true }
       ).lean<Record<string, any>>();
       if (!doc) return null;
@@ -1236,7 +1645,11 @@ export const dataStore = {
     }
     const contact = mem.contacts.find((c) => c.id === contactId && c.workspaceId === workspaceId);
     if (!contact) return null;
-    Object.assign(contact, patch);
+    const safePatch: Partial<Contact> = { ...patch };
+    if (!isPlaceholderContactValue(contact.name)) {
+      delete safePatch.name;
+    }
+    Object.assign(contact, safePatch);
     const { workspaceId: _w, psid: _p, ...rest } = contact;
     void _w;
     void _p;
@@ -1691,13 +2104,31 @@ export const dataStore = {
       }
     }
 
+    let lockedName = '';
+    if (isMongoConnected()) {
+      const cDoc = await ContactModel.findOne({ id: contactId, workspaceId })
+        .select('name')
+        .lean<{ name?: string }>();
+      if (cDoc?.name && !isPlaceholderContactValue(cDoc.name)) {
+        lockedName = cDoc.name.trim();
+      }
+    } else {
+      const c = mem.contacts.find((item) => item.id === contactId && item.workspaceId === workspaceId);
+      if (c?.name && !isPlaceholderContactValue(c.name)) {
+        lockedName = c.name.trim();
+      }
+    }
+    if (!lockedName && existing?.collectedName && !isPlaceholderContactValue(existing.collectedName)) {
+      lockedName = existing.collectedName.trim();
+    }
+
     const record: AiUserProfile & { workspaceId: string } = {
       id: existing?.id || `aup_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
       workspaceId,
       contactId,
       conversationId: patch.conversationId || existing?.conversationId || '',
       channel: patch.channel || existing?.channel || 'webchat',
-      collectedName: pickStr(patch.collectedName, existing?.collectedName || ''),
+      collectedName: lockedName || pickStr(patch.collectedName, existing?.collectedName || ''),
       collectedPhone: pickStr(patch.collectedPhone, existing?.collectedPhone || ''),
       collectedEmail: pickStr(patch.collectedEmail, existing?.collectedEmail || ''),
       summaryNotes: mergedNotes,
@@ -3150,7 +3581,7 @@ export const dataStore = {
           existing.lastSeenAt = timestampIso;
           dirty = true;
         }
-        if (fullName && existing.name !== fullName) {
+        if (fullName && isPlaceholderContactValue(existing.name)) {
           existing.name = fullName;
           dirty = true;
         }
@@ -3212,7 +3643,7 @@ export const dataStore = {
       if (!existing.lastSeenAt || timestampIso > existing.lastSeenAt) {
         existing.lastSeenAt = timestampIso;
       }
-      if (fullName) {
+      if (fullName && isPlaceholderContactValue(existing.name)) {
         existing.name = fullName;
       }
       if (info.username) {
@@ -3520,5 +3951,672 @@ export const dataStore = {
       }
     }
     return true;
+  },
+
+  // ---------------- ECOMMERCE STORE, PRODUCTS & ORDERS ----------------
+  async getEcommerceConfig(workspaceId: string): Promise<EcommerceConfig> {
+    await ensureWorkspaceDefaults(workspaceId);
+    if (isMongoConnected()) {
+      const doc = await EcommerceConfigModel.findOne({ workspaceId }).lean<Record<string, any>>();
+      if (!doc) {
+        return createDefaultEcommerceConfig();
+      }
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      return {
+        ...createDefaultEcommerceConfig(),
+        ...(rest as Partial<EcommerceConfig>),
+        advancePaymentNumber:
+          (rest as Partial<EcommerceConfig>).advancePaymentNumber?.trim() || '01870988047',
+      };
+    }
+    const existing = mem.ecommerceConfigs.get(workspaceId);
+    if (!existing) {
+      return createDefaultEcommerceConfig();
+    }
+    return {
+      ...structuredClone(existing),
+      advancePaymentNumber: existing.advancePaymentNumber?.trim() || '01870988047',
+    };
+  },
+
+  async updateEcommerceConfig(
+    workspaceId: string,
+    patch: Partial<Omit<EcommerceConfig, 'updatedAt'>> & {
+      clearApiKey?: boolean;
+      clearApiSecret?: boolean;
+      clearPaymentApiKey?: boolean;
+    }
+  ): Promise<EcommerceConfig> {
+    const current = await this.getEcommerceConfig(workspaceId);
+    const next: EcommerceConfig = {
+      ...current,
+      enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+      storeName: patch.storeName !== undefined ? patch.storeName : current.storeName,
+      storeUrl: patch.storeUrl !== undefined ? patch.storeUrl : current.storeUrl,
+      platform: patch.platform !== undefined ? patch.platform : current.platform,
+      apiBaseUrl: patch.apiBaseUrl !== undefined ? patch.apiBaseUrl : current.apiBaseUrl,
+      apiKey: patch.clearApiKey
+        ? ''
+        : patch.apiKey !== undefined && patch.apiKey.trim() !== ''
+        ? patch.apiKey.trim()
+        : current.apiKey,
+      apiSecret: patch.clearApiSecret
+        ? ''
+        : patch.apiSecret !== undefined && patch.apiSecret.trim() !== ''
+        ? patch.apiSecret.trim()
+        : current.apiSecret,
+      currency: patch.currency !== undefined ? patch.currency : current.currency,
+      deliveryChargeInside:
+        patch.deliveryChargeInside !== undefined
+          ? Math.max(0, Number(patch.deliveryChargeInside))
+          : current.deliveryChargeInside,
+      deliveryChargeOutside:
+        patch.deliveryChargeOutside !== undefined
+          ? Math.max(0, Number(patch.deliveryChargeOutside))
+          : current.deliveryChargeOutside,
+      cashOnDelivery:
+        patch.cashOnDelivery !== undefined ? patch.cashOnDelivery : current.cashOnDelivery,
+      autoConfirmOrders:
+        patch.autoConfirmOrders !== undefined
+          ? patch.autoConfirmOrders
+          : current.autoConfirmOrders,
+      autoReduceStock:
+        patch.autoReduceStock !== undefined ? patch.autoReduceStock : current.autoReduceStock,
+      advancePaymentNumber:
+        patch.advancePaymentNumber !== undefined
+          ? patch.advancePaymentNumber.trim()
+          : current.advancePaymentNumber || '01870988047',
+      paymentApiUrl:
+        patch.paymentApiUrl !== undefined ? patch.paymentApiUrl : current.paymentApiUrl || '',
+      paymentApiKey: patch.clearPaymentApiKey
+        ? ''
+        : patch.paymentApiKey !== undefined && patch.paymentApiKey.trim() !== ''
+        ? patch.paymentApiKey.trim()
+        : current.paymentApiKey || '',
+      lastPaymentSyncAt:
+        patch.lastPaymentSyncAt !== undefined
+          ? patch.lastPaymentSyncAt
+          : current.lastPaymentSyncAt,
+      lastPaymentSyncStatus:
+        patch.lastPaymentSyncStatus !== undefined
+          ? patch.lastPaymentSyncStatus
+          : current.lastPaymentSyncStatus,
+      lastSyncedAt:
+        patch.lastSyncedAt !== undefined ? patch.lastSyncedAt : current.lastSyncedAt,
+      lastSyncStatus:
+        patch.lastSyncStatus !== undefined ? patch.lastSyncStatus : current.lastSyncStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    if (isMongoConnected()) {
+      await EcommerceConfigModel.findOneAndUpdate(
+        { workspaceId },
+        { $set: { workspaceId, ...next } },
+        { upsert: true, new: true }
+      );
+      return next;
+    }
+    mem.ecommerceConfigs.set(workspaceId, structuredClone(next));
+    return structuredClone(next);
+  },
+
+  async listEcommerceProducts(
+    workspaceId: string,
+    opts?: { onlyActive?: boolean }
+  ): Promise<EcommerceProduct[]> {
+    await ensureWorkspaceDefaults(workspaceId);
+    if (isMongoConnected()) {
+      const filter: Record<string, any> = { workspaceId };
+      if (opts?.onlyActive) filter.active = true;
+      const docs = await EcommerceProductModel.find(filter)
+        .sort({ updatedAt: -1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(({ workspaceId: _w, ...rest }) => {
+        void _w;
+        return rest as EcommerceProduct;
+      });
+    }
+    return structuredClone(
+      mem.ecommerceProducts
+        .filter((p) => p.workspaceId === workspaceId && (!opts?.onlyActive || p.active))
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+        .map(({ workspaceId: _w, ...rest }) => {
+          void _w;
+          return rest as EcommerceProduct;
+        })
+    );
+  },
+
+  async getEcommerceProductById(
+    workspaceId: string,
+    productId: string
+  ): Promise<EcommerceProduct | null> {
+    if (isMongoConnected()) {
+      const doc = await EcommerceProductModel.findOne({ workspaceId, id: productId }).lean<
+        Record<string, any>
+      >();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      return rest as EcommerceProduct;
+    }
+    const found = mem.ecommerceProducts.find(
+      (p) => p.workspaceId === workspaceId && p.id === productId
+    );
+    if (!found) return null;
+    const { workspaceId: _w, ...rest } = found;
+    void _w;
+    return structuredClone(rest as EcommerceProduct);
+  },
+
+  async createEcommerceProduct(
+    workspaceId: string,
+    payload: Omit<EcommerceProduct, 'id' | 'updatedAt'>
+  ): Promise<EcommerceProduct> {
+    const created: EcommerceProduct & { workspaceId: string } = {
+      ...payload,
+      id: `prod_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      workspaceId,
+      salePrice:
+        payload.salePrice !== undefined && payload.salePrice !== null && payload.salePrice > 0
+          ? Number(payload.salePrice)
+          : null,
+      price: Math.max(0, Number(payload.price)),
+      stock: Math.max(0, Math.floor(Number(payload.stock))),
+      updatedAt: new Date().toISOString(),
+    };
+    if (isMongoConnected()) {
+      const doc = await EcommerceProductModel.create(created);
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc.toObject())!;
+      void _w;
+      return rest as EcommerceProduct;
+    }
+    mem.ecommerceProducts.unshift(created);
+    const { workspaceId: _w, ...rest } = created;
+    void _w;
+    return structuredClone(rest as EcommerceProduct);
+  },
+
+  async updateEcommerceProduct(
+    workspaceId: string,
+    id: string,
+    patch: Partial<Omit<EcommerceProduct, 'id' | 'updatedAt'>>
+  ): Promise<EcommerceProduct | null> {
+    const nowIso = new Date().toISOString();
+    if (isMongoConnected()) {
+      const updateDoc: Record<string, any> = { ...patch, updatedAt: nowIso };
+      if (patch.price !== undefined) updateDoc.price = Math.max(0, Number(patch.price));
+      if (patch.stock !== undefined) updateDoc.stock = Math.max(0, Math.floor(Number(patch.stock)));
+      if (patch.salePrice !== undefined) {
+        updateDoc.salePrice =
+          patch.salePrice !== null && Number(patch.salePrice) > 0
+            ? Number(patch.salePrice)
+            : null;
+      }
+      const doc = await EcommerceProductModel.findOneAndUpdate(
+        { workspaceId, id },
+        { $set: updateDoc },
+        { new: true }
+      ).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      return rest as EcommerceProduct;
+    }
+    const existing = mem.ecommerceProducts.find((p) => p.workspaceId === workspaceId && p.id === id);
+    if (!existing) return null;
+    Object.assign(existing, {
+      ...patch,
+      ...(patch.price !== undefined ? { price: Math.max(0, Number(patch.price)) } : {}),
+      ...(patch.stock !== undefined ? { stock: Math.max(0, Math.floor(Number(patch.stock))) } : {}),
+      ...(patch.salePrice !== undefined
+        ? {
+            salePrice:
+              patch.salePrice !== null && Number(patch.salePrice) > 0
+                ? Number(patch.salePrice)
+                : null,
+          }
+        : {}),
+      updatedAt: nowIso,
+    });
+    const { workspaceId: _w, ...rest } = existing;
+    void _w;
+    return structuredClone(rest as EcommerceProduct);
+  },
+
+  async deleteEcommerceProduct(workspaceId: string, id: string): Promise<void> {
+    if (isMongoConnected()) {
+      await EcommerceProductModel.deleteOne({ workspaceId, id });
+      return;
+    }
+    mem.ecommerceProducts = mem.ecommerceProducts.filter(
+      (p) => !(p.workspaceId === workspaceId && p.id === id)
+    );
+  },
+
+  async bulkUpsertEcommerceProducts(
+    workspaceId: string,
+    items: Array<Omit<EcommerceProduct, 'id' | 'updatedAt'>>
+  ): Promise<{ created: number; updated: number }> {
+    let created = 0;
+    let updated = 0;
+    const existing = await this.listEcommerceProducts(workspaceId);
+    for (const item of items) {
+      const match = existing.find(
+        (p) =>
+          (item.externalId && p.externalId && p.externalId === item.externalId) ||
+          (item.sku && p.sku && p.sku.toLowerCase() === item.sku.toLowerCase()) ||
+          p.name.toLowerCase() === item.name.toLowerCase()
+      );
+      if (match) {
+        await this.updateEcommerceProduct(workspaceId, match.id, item);
+        updated += 1;
+      } else {
+        const added = await this.createEcommerceProduct(workspaceId, item);
+        existing.push(added);
+        created += 1;
+      }
+    }
+    return { created, updated };
+  },
+
+  async seedDemoEcommerceProducts(
+    workspaceId: string
+  ): Promise<{ created: number; updated: number; total: number; config: EcommerceConfig }> {
+    await ensureWorkspaceDefaults(workspaceId);
+    const demoProducts = createDemoEcommerceProducts();
+    const summary = await this.bulkUpsertEcommerceProducts(workspaceId, demoProducts);
+    const current = await this.getEcommerceConfig(workspaceId);
+    const config = await this.updateEcommerceConfig(workspaceId, {
+      enabled: true,
+      storeName: current.storeName?.trim() || 'Demo Fashion & Tech Store',
+      currency: current.currency || 'BDT',
+    });
+    return { ...summary, total: demoProducts.length, config };
+  },
+
+  async listEcommerceOrders(workspaceId: string): Promise<EcommerceOrder[]> {
+    if (isMongoConnected()) {
+      const docs = await EcommerceOrderModel.find({ workspaceId })
+        .sort({ createdAt: -1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(({ workspaceId: _w, ...rest }) => {
+        void _w;
+        return rest as EcommerceOrder;
+      });
+    }
+    return structuredClone(
+      mem.ecommerceOrders
+        .filter((o) => o.workspaceId === workspaceId)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .map(({ workspaceId: _w, ...rest }) => {
+          void _w;
+          return rest as EcommerceOrder;
+        })
+    );
+  },
+
+  async createEcommerceOrder(
+    workspaceId: string,
+    input: {
+      conversationId?: string;
+      contactId?: string;
+      channel: ChannelType;
+      source: 'ai' | 'manual';
+      customerName: string;
+      customerPhone: string;
+      customerEmail?: string;
+      deliveryAddress: string;
+      city?: string;
+      paymentMethod?: EcommercePaymentMethod;
+      note?: string;
+      deliveryChargeOverride?: number;
+      statusOverride?: EcommerceOrderStatus;
+      items: Array<{ productId: string; quantity: number; variant?: string }>;
+    }
+  ): Promise<{ ok: true; order: EcommerceOrder } | { ok: false; error: string }> {
+    if (!input.items.length) {
+      return { ok: false, error: 'Order must contain at least one product.' };
+    }
+    const cfg = await this.getEcommerceConfig(workspaceId);
+    const resolvedItems: EcommerceOrderItem[] = [];
+    const stockUpdates: Array<{ productId: string; nextStock: number }> = [];
+
+    for (const reqItem of input.items) {
+      const qty = Math.floor(Number(reqItem.quantity));
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return { ok: false, error: 'Item quantity must be at least 1.' };
+      }
+      const product = await this.getEcommerceProductById(workspaceId, reqItem.productId);
+      if (!product || !product.active) {
+        return { ok: false, error: `Selected product (${reqItem.productId}) is not available.` };
+      }
+      if (product.stock < qty) {
+        return {
+          ok: false,
+          error:
+            product.stock <= 0
+              ? `"${product.name}" is currently out of stock.`
+              : `Only ${product.stock} ${product.unit || 'pcs'} of "${product.name}" left in stock.`,
+        };
+      }
+      const unitPrice =
+        product.salePrice !== undefined &&
+        product.salePrice !== null &&
+        product.salePrice > 0 &&
+        product.salePrice < product.price
+          ? product.salePrice
+          : product.price;
+      resolvedItems.push({
+        productId: product.id,
+        productName: product.name,
+        sku: product.sku || '',
+        quantity: qty,
+        unitPrice,
+        variant: (reqItem.variant || '').trim(),
+        lineTotal: unitPrice * qty,
+      });
+      if (cfg.autoReduceStock) {
+        stockUpdates.push({ productId: product.id, nextStock: Math.max(0, product.stock - qty) });
+      }
+    }
+
+    const subtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotal, 0);
+    const locationHint = `${input.city || ''} ${input.deliveryAddress || ''}`.toLowerCase();
+    const isInsideDhaka =
+      locationHint.includes('dhaka') ||
+      locationHint.includes('ঢাকা') ||
+      locationHint.includes('mirpur') ||
+      locationHint.includes('dhanmondi') ||
+      locationHint.includes('uttara') ||
+      locationHint.includes('gulshan') ||
+      locationHint.includes('banani') ||
+      locationHint.includes('mohammadpur') ||
+      locationHint.includes('motijheel') ||
+      locationHint.includes('bashundhara');
+    const deliveryCharge =
+      input.deliveryChargeOverride !== undefined && Number.isFinite(input.deliveryChargeOverride)
+        ? Math.max(0, Number(input.deliveryChargeOverride))
+        : isInsideDhaka
+        ? Math.max(0, Number(cfg.deliveryChargeInside ?? 60))
+        : Math.max(0, Number(cfg.deliveryChargeOutside ?? 120));
+    const total = subtotal + deliveryCharge;
+
+    const nowIso = new Date().toISOString();
+    const dateStamp = nowIso.slice(0, 10).replace(/-/g, '');
+    const orderNumber = `ORD-${dateStamp}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const order: EcommerceOrder & { workspaceId: string } = {
+      id: `ord_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      workspaceId,
+      orderNumber,
+      conversationId: input.conversationId || '',
+      contactId: input.contactId || '',
+      channel: input.channel,
+      source: input.source,
+      customerName: input.customerName.trim(),
+      customerPhone: input.customerPhone.trim(),
+      customerEmail: (input.customerEmail || '').trim(),
+      deliveryAddress: input.deliveryAddress.trim(),
+      city: (input.city || '').trim(),
+      items: resolvedItems,
+      subtotal,
+      deliveryCharge,
+      total,
+      currency: cfg.currency || 'BDT',
+      paymentMethod: input.paymentMethod || 'COD',
+      status: input.statusOverride || (cfg.autoConfirmOrders ? 'Confirmed' : 'Pending'),
+      note: (input.note || '').trim(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    // Decrement stock in DB / memory
+    for (const upd of stockUpdates) {
+      await this.updateEcommerceProduct(workspaceId, upd.productId, { stock: upd.nextStock });
+    }
+
+    if (isMongoConnected()) {
+      const doc = await EcommerceOrderModel.create(order);
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc.toObject())!;
+      void _w;
+      return { ok: true, order: rest as EcommerceOrder };
+    }
+    mem.ecommerceOrders.unshift(order);
+    const { workspaceId: _w, ...rest } = order;
+    void _w;
+    return { ok: true, order: structuredClone(rest as EcommerceOrder) };
+  },
+
+  async updateEcommerceOrderStatus(
+    workspaceId: string,
+    orderId: string,
+    status: EcommerceOrderStatus
+  ): Promise<EcommerceOrder | null> {
+    const nowIso = new Date().toISOString();
+    let existing: EcommerceOrder | null = null;
+    if (isMongoConnected()) {
+      const doc = await EcommerceOrderModel.findOne({ workspaceId, id: orderId }).lean<
+        Record<string, any>
+      >();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      existing = rest as EcommerceOrder;
+    } else {
+      const found = mem.ecommerceOrders.find(
+        (o) => o.workspaceId === workspaceId && o.id === orderId
+      );
+      if (!found) return null;
+      const { workspaceId: _w, ...rest } = found;
+      void _w;
+      existing = structuredClone(rest as EcommerceOrder);
+    }
+
+    // Restore stock once when transitioning from active status to Cancelled
+    const cfg = await this.getEcommerceConfig(workspaceId);
+    if (cfg.autoReduceStock && existing.status !== 'Cancelled' && status === 'Cancelled') {
+      for (const item of existing.items) {
+        const prod = await this.getEcommerceProductById(workspaceId, item.productId);
+        if (prod) {
+          await this.updateEcommerceProduct(workspaceId, prod.id, {
+            stock: prod.stock + item.quantity,
+          });
+        }
+      }
+    }
+
+    if (isMongoConnected()) {
+      const doc = await EcommerceOrderModel.findOneAndUpdate(
+        { workspaceId, id: orderId },
+        { $set: { status, cancellationRequestedAt: '', updatedAt: nowIso } },
+        { new: true }
+      ).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      return rest as EcommerceOrder;
+    }
+    const target = mem.ecommerceOrders.find(
+      (o) => o.workspaceId === workspaceId && o.id === orderId
+    );
+    if (!target) return null;
+    target.status = status;
+    target.cancellationRequestedAt = '';
+    target.updatedAt = nowIso;
+    const { workspaceId: _w, ...rest } = target;
+    void _w;
+    return structuredClone(rest as EcommerceOrder);
+  },
+
+  async setEcommerceOrderCancellationRequested(
+    workspaceId: string,
+    orderId: string,
+    requested: boolean
+  ): Promise<EcommerceOrder | null> {
+    const nowIso = new Date().toISOString();
+    const value = requested ? nowIso : '';
+    if (isMongoConnected()) {
+      const doc = await EcommerceOrderModel.findOneAndUpdate(
+        { workspaceId, id: orderId, status: { $ne: 'Cancelled' } },
+        { $set: { cancellationRequestedAt: value, updatedAt: nowIso } },
+        { new: true }
+      ).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      return rest as EcommerceOrder;
+    }
+    const target = mem.ecommerceOrders.find(
+      (o) => o.workspaceId === workspaceId && o.id === orderId && o.status !== 'Cancelled'
+    );
+    if (!target) return null;
+    target.cancellationRequestedAt = value;
+    target.updatedAt = nowIso;
+    const { workspaceId: _w, ...rest } = target;
+    void _w;
+    return structuredClone(rest as EcommerceOrder);
+  },
+
+  async listActiveOrdersForCustomer(
+    workspaceId: string,
+    params: { conversationId?: string; contactId?: string; phone?: string }
+  ): Promise<EcommerceOrder[]> {
+    const all = await this.listEcommerceOrders(workspaceId);
+    const cleanPhone = (params.phone || '').replace(/\D/g, '');
+    return all.filter((o) => {
+      if (o.status === 'Cancelled' || o.status === 'Delivered') return false;
+      if (params.conversationId && o.conversationId && o.conversationId === params.conversationId) {
+        return true;
+      }
+      if (params.contactId && o.contactId && o.contactId === params.contactId) {
+        return true;
+      }
+      if (cleanPhone.length >= 7) {
+        const orderPhone = (o.customerPhone || '').replace(/\D/g, '');
+        if (orderPhone && orderPhone.endsWith(cleanPhone.slice(-8))) {
+          return true;
+        }
+      }
+      return false;
+    });
+  },
+
+  async deleteEcommerceOrder(workspaceId: string, orderId: string): Promise<void> {
+    if (isMongoConnected()) {
+      await EcommerceOrderModel.deleteOne({ workspaceId, id: orderId });
+      return;
+    }
+    mem.ecommerceOrders = mem.ecommerceOrders.filter(
+      (o) => !(o.workspaceId === workspaceId && o.id === orderId)
+    );
+  },
+
+  // ---------------- ECOMMERCE PAYMENT HISTORY ----------------
+  async listEcommercePayments(workspaceId: string): Promise<EcommercePaymentRecord[]> {
+    await ensureWorkspaceDefaults(workspaceId);
+    if (isMongoConnected()) {
+      const docs = await EcommercePaymentRecordModel.find({ workspaceId })
+        .sort({ paidAt: -1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(({ workspaceId: _w, ...rest }) => {
+        void _w;
+        return rest as EcommercePaymentRecord;
+      });
+    }
+    return structuredClone(
+      mem.ecommercePayments
+        .filter((p) => p.workspaceId === workspaceId)
+        .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime())
+        .map(({ workspaceId: _w, ...rest }) => {
+          void _w;
+          return rest as EcommercePaymentRecord;
+        })
+    );
+  },
+
+  async createEcommercePayment(
+    workspaceId: string,
+    payload: Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<EcommercePaymentRecord> {
+    const nowIso = new Date().toISOString();
+    const record: EcommercePaymentRecord & { workspaceId: string } = {
+      ...payload,
+      id: `pay_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      workspaceId,
+      paymentId: payload.paymentId.trim(),
+      customerName: payload.customerName.trim(),
+      customerPhone: payload.customerPhone.trim(),
+      amount: Math.max(0, Number(payload.amount)),
+      currency: (payload.currency || 'BDT').trim(),
+      status: (payload.status || 'Paid') as EcommercePaymentRecordStatus,
+      paidAt: payload.paidAt || nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    if (isMongoConnected()) {
+      const doc = await EcommercePaymentRecordModel.create(record);
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc.toObject())!;
+      void _w;
+      return rest as EcommercePaymentRecord;
+    }
+    mem.ecommercePayments.unshift(record);
+    const { workspaceId: _w, ...rest } = record;
+    void _w;
+    return structuredClone(rest as EcommercePaymentRecord);
+  },
+
+  async bulkUpsertEcommercePayments(
+    workspaceId: string,
+    items: Array<Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>>
+  ): Promise<{ created: number; updated: number }> {
+    let created = 0;
+    let updated = 0;
+    const nowIso = new Date().toISOString();
+    const existing = await this.listEcommercePayments(workspaceId);
+    for (const item of items) {
+      const match = existing.find(
+        (p) => p.paymentId.toLowerCase() === item.paymentId.toLowerCase()
+      );
+      if (match) {
+        if (isMongoConnected()) {
+          await EcommercePaymentRecordModel.findOneAndUpdate(
+            { workspaceId, id: match.id },
+            { $set: { ...item, updatedAt: nowIso } }
+          );
+        } else {
+          const target = mem.ecommercePayments.find(
+            (p) => p.workspaceId === workspaceId && p.id === match.id
+          );
+          if (target) {
+            Object.assign(target, { ...item, updatedAt: nowIso });
+          }
+        }
+        updated += 1;
+      } else {
+        const added = await this.createEcommercePayment(workspaceId, item);
+        existing.push(added);
+        created += 1;
+      }
+    }
+    return { created, updated };
+  },
+
+  async seedDemoEcommercePayments(
+    workspaceId: string
+  ): Promise<{ created: number; updated: number; total: number }> {
+    await ensureWorkspaceDefaults(workspaceId);
+    const demoPayments = createDemoEcommercePayments();
+    const summary = await this.bulkUpsertEcommercePayments(workspaceId, demoPayments);
+    return { ...summary, total: demoPayments.length };
+  },
+
+  async deleteEcommercePayment(workspaceId: string, id: string): Promise<void> {
+    if (isMongoConnected()) {
+      await EcommercePaymentRecordModel.deleteOne({ workspaceId, id });
+      return;
+    }
+    mem.ecommercePayments = mem.ecommercePayments.filter(
+      (p) => !(p.workspaceId === workspaceId && p.id === id)
+    );
   },
 };

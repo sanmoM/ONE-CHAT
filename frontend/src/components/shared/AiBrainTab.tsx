@@ -875,8 +875,15 @@ export function AiBrainTab() {
             <Input
               placeholder="e.g. Rahim Uddin"
               value={userName}
+              readOnly={Boolean(editingContactId && editingContactId !== '__custom__' && !isPlaceholder(userName))}
+              disabled={Boolean(editingContactId && editingContactId !== '__custom__' && !isPlaceholder(userName))}
               onChange={(e) => setUserName(e.target.value)}
             />
+            {editingContactId && editingContactId !== '__custom__' && !isPlaceholder(userName) && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Permanent name from social media — cannot be changed.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

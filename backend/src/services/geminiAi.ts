@@ -1,11 +1,20 @@
 import { GoogleGenAI } from '@google/genai';
 import { dataStore } from '../store/dataStore';
+import {
+  formatOrderConfirmationText,
+  formatProductsForAiPrompt,
+  formatVerifiedLookupForAiPrompt,
+  searchProductsByKeyword,
+  verifyAndFindPaymentOrOrderLookup,
+} from './ecommerceService';
 import type {
   AiBrainEntry,
   AiKnowledgeItem,
   AiSettings,
   AiUserProfile,
   Conversation,
+  EcommerceOrder,
+  EcommercePaymentMethod,
   Message,
 } from '../types';
 
@@ -338,8 +347,15 @@ function isRealValue(value?: string): boolean {
   return true;
 }
 
-function buildLeadStatusSection(profile: AiUserProfile | null, collectLeadInfo: boolean) {
-  const savedName = isRealValue(profile?.collectedName) ? profile!.collectedName.trim() : '';
+function buildLeadStatusSection(
+  profile: AiUserProfile | null,
+  collectLeadInfo: boolean,
+  socialName = ''
+) {
+  const lockedSocialName = isRealValue(socialName) ? socialName.trim() : '';
+  const savedName =
+    lockedSocialName ||
+    (isRealValue(profile?.collectedName) ? profile!.collectedName.trim() : '');
   const savedPhone = isRealValue(profile?.collectedPhone) ? profile!.collectedPhone.trim() : '';
   const savedEmail = isRealValue(profile?.collectedEmail) ? profile!.collectedEmail.trim() : '';
   const savedNotes = profile?.summaryNotes?.trim() || '';
@@ -368,12 +384,74 @@ function buildLeadStatusSection(profile: AiUserProfile | null, collectLeadInfo: 
 export interface GeneratedAiReplyResult {
   replyText: string;
   leadUpdated: boolean;
+  orderCreated?: EcommerceOrder;
+  orderUpdated?: EcommerceOrder;
+  cancelPrompt?: {
+    orderId: string;
+    orderNumber: string;
+    isBengali: boolean;
+  };
   extracted: {
     name?: string;
     phone?: string;
     email?: string;
     note?: string;
   };
+}
+
+function isPositiveCancelConfirm(raw: string): boolean {
+  const clean = (raw || '')
+    .toLowerCase()
+    .replace(/[।.,!?;:'"()[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  return /^(হ্যাঁ|হা|হাঁ|জী|জি|জি হ্যাঁ|হ্যাঁ বাতিল করুন|হ্যাঁ ক্যানসেল করুন|বাতিল করুন|yes|y|yep|yeah|haan|ha|ji|confirm|ok cancel|yes cancel|cancel it|batil koren|cancel kore den|yes please)$/.test(
+    clean
+  );
+}
+
+function isNegativeCancelDecline(raw: string): boolean {
+  const clean = (raw || '')
+    .toLowerCase()
+    .replace(/[।.,!?;:'"()[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  return /^(না|নাহ|না বাতিল করবেন না|থাক|রাখেন|no|n|nope|nah|na|keep|keep it|dont cancel|don't cancel|no cancel|cancel korbo na|batil korbo na|no thanks|thak|rakhen)$/.test(
+    clean
+  );
+}
+
+function formatCancelConfirmPromptText(order: EcommerceOrder, isBengali: boolean): string {
+  if (isBengali) {
+    return [
+      `অর্ডার বাতিলের নিশ্চিতকরণ:`,
+      `অর্ডার নম্বর: ${order.orderNumber} (মোট ${order.total} ${order.currency})`,
+      `আপনি কি নিশ্চিতভাবে এই অর্ডারটি বাতিল করতে চান?`,
+      `নিশ্চিত করতে হ্যাঁ (Yes) অথবা বাতিল না করতে না (No) লিখুন বা বাটনে ক্লিক করুন।`,
+    ].join('\n');
+  }
+  return [
+    `Order Cancellation Confirmation:`,
+    `Order Number: ${order.orderNumber} (Total ${order.total} ${order.currency})`,
+    `Are you sure you want to cancel this order?`,
+    `Please reply or tap হ্যাঁ (Yes) to cancel, or না (No) to keep your order.`,
+  ].join('\n');
+}
+
+function formatCancelCompletedText(order: EcommerceOrder, isBengali: boolean): string {
+  if (isBengali) {
+    return `আপনার অনুরোধ অনুযায়ী অর্ডার ${order.orderNumber} সফলভাবে বাতিল (Cancelled) করা হয়েছে এবং ড্যাশবোর্ডে স্ট্যাটাস আপডেট করা হয়েছে। কোনো সাহায্যের প্রয়োজন হলে নির্দ্বিধায় জানাবেন।`;
+  }
+  return `Your order ${order.orderNumber} has been cancelled as confirmed, and the status has been updated in our dashboard. Please let us know if you need anything else.`;
+}
+
+function formatCancelDeclinedText(order: EcommerceOrder, isBengali: boolean): string {
+  if (isBengali) {
+    return `ধন্যবাদ! আপনার অর্ডার ${order.orderNumber} বাতিল করা হয়নি এবং এটি আগের মতোই সক্রিয় রয়েছে।`;
+  }
+  return `Thank you! Your order ${order.orderNumber} has not been cancelled and remains active.`;
 }
 
 export async function generateConversationAiReplyWithLeadCapture(params: {
@@ -392,18 +470,21 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
   const collectLeadInfo = settings.collectLeadInfo !== false;
   const contactId = conversation.contactId;
 
-  const [brainEntries, existingProfile, imageBlock] = await Promise.all([
-    dataStore.listAiBrainEntries(workspaceId, { contactId, onlyActive: true }),
-    dataStore.getAiUserProfile(workspaceId, contactId),
-    (async () => {
-      const { focusMessage } = buildConversationTranscript(
-        conversation,
-        contactName,
-        targetMessageId
-      );
-      return resolveAttachmentImage(workspaceId, focusMessage?.attachment);
-    })(),
-  ]);
+  const [brainEntries, existingProfile, imageBlock, ecommerceConfig, ecommerceProducts] =
+    await Promise.all([
+      dataStore.listAiBrainEntries(workspaceId, { contactId, onlyActive: true }),
+      dataStore.getAiUserProfile(workspaceId, contactId),
+      (async () => {
+        const { focusMessage } = buildConversationTranscript(
+          conversation,
+          contactName,
+          targetMessageId
+        );
+        return resolveAttachmentImage(workspaceId, focusMessage?.attachment);
+      })(),
+      dataStore.getEcommerceConfig(workspaceId),
+      dataStore.listEcommerceProducts(workspaceId, { onlyActive: true }),
+    ]);
 
   const { transcript, publicMessages, focusMessage } = buildConversationTranscript(
     conversation,
@@ -411,21 +492,195 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     targetMessageId
   );
 
-  // Immediately run fast regex capture so phone/email are never missed
+  const latestRawText = (focusMessage?.content || '').trim();
+  const isBengaliLatest = /[\u0980-\u09FF]/.test(latestRawText);
+
+  const recentCustomerVerificationText = publicMessages
+    .filter((m) => m.senderType === 'customer' && m.content?.trim())
+    .slice(-6)
+    .map((m) => m.content)
+    .join('\n');
+
+  const paymentOrOrderLookupTrigger =
+    /(pay-[a-z0-9-]+|ord-[a-z0-9-]+|txn[a-z0-9-]+|trxid|payment|paid|history|verify|receipt|status|track|order|পেমেন্ট|টাকা|ভেরিফাই|যাচাই|হিস্টোরি|পরিশোধ|স্ট্যাটাস|অর্ডার|অবস্থা|অন্য|কারো|ট্র্যাক|01[3-9]\d{8})/i.test(
+      normalizeDigits(recentCustomerVerificationText)
+    );
+  const isExplicitThirdPartyLookup =
+    /(pay-[a-z0-9-]+|ord-[a-z0-9-]+|txn[a-z0-9-]+|trxid|অন্য\s*কারো|অন্যের|কারো\s*(?:অর্ডার|পেমেন্ট)|another\s*(?:user|person|customer)|someone\s*else|check\s*status|স্ট্যাটাস\s*কি|স্ট্যাটাস\s*দেখ|পেমেন্ট\s*স্ট্যাটাস|অর্ডার\s*স্ট্যাটাস)/i.test(
+      normalizeDigits(latestRawText)
+    ) ||
+    /(pay-[a-z0-9-]+|ord-[a-z0-9-]+|txn[a-z0-9-]+|trxid|অন্য\s*কারো|অন্যের|কারো\s*(?:অর্ডার|পেমেন্ট)|another\s*(?:user|person|customer)|someone\s*else)/i.test(
+      normalizeDigits(recentCustomerVerificationText)
+    );
+
+  // Immediately run fast regex capture so phone/email are never missed,
+  // while avoiding overwriting the user's own DB phone with someone else's lookup number.
   const regexExtracted = extractLeadFieldsWithRegex(publicMessages);
+  const shouldAutoSavePhone = Boolean(regexExtracted.phone) && !isExplicitThirdPartyLookup;
   const preSyncedProfile =
-    regexExtracted.phone || regexExtracted.email
+    shouldAutoSavePhone || regexExtracted.email
       ? await dataStore.upsertAiUserProfile(workspaceId, contactId, {
           conversationId: conversation.id,
           channel: conversation.channel,
-          collectedPhone: regexExtracted.phone,
+          collectedPhone: shouldAutoSavePhone ? regexExtracted.phone : undefined,
           collectedEmail: regexExtracted.email,
           sourceMessage: focusMessage?.content?.slice(0, 180),
         })
       : existingProfile;
 
+  const advancePaymentNumber = (ecommerceConfig.advancePaymentNumber || '01870988047').trim();
+  const customerOrders = await dataStore.listActiveOrdersForCustomer(workspaceId, {
+    conversationId: conversation.id,
+    contactId,
+  });
+  const pendingCancelOrder = customerOrders.find((o) => Boolean(o.cancellationRequestedAt));
+
+  // Fast deterministic handler for Telegram/Messenger Yes/No button callbacks
+  const callbackMatch = latestRawText.match(/^\[Button\]\s*cancel_(yes|no):([^\s]+)$/i);
+  if (callbackMatch) {
+    const decision = callbackMatch[1].toLowerCase();
+    const targetId = callbackMatch[2].trim();
+    const matchedOrder = customerOrders.find((o) => o.id === targetId);
+    if (!matchedOrder) {
+      return {
+        replyText: stripAsterisks(
+          'এই অর্ডারটি ইতিমধ্যে বাতিল বা সম্পন্ন হয়েছে, অথবা খুঁজে পাওয়া যায়নি। অনুগ্রহ করে অর্ডার নম্বরটি জানাবেন।'
+        ),
+        leadUpdated: Boolean(regexExtracted.phone || regexExtracted.email),
+        extracted: {
+          phone: regexExtracted.phone || undefined,
+          email: regexExtracted.email || undefined,
+        },
+      };
+    }
+    if (decision === 'yes') {
+      const cancelled = await dataStore.updateEcommerceOrderStatus(
+        workspaceId,
+        matchedOrder.id,
+        'Cancelled'
+      );
+      return {
+        replyText: stripAsterisks(formatCancelCompletedText(cancelled || matchedOrder, true)),
+        leadUpdated: Boolean(regexExtracted.phone || regexExtracted.email),
+        orderUpdated: cancelled || matchedOrder,
+        extracted: {
+          phone: regexExtracted.phone || undefined,
+          email: regexExtracted.email || undefined,
+        },
+      };
+    }
+    const kept = await dataStore.setEcommerceOrderCancellationRequested(
+      workspaceId,
+      matchedOrder.id,
+      false
+    );
+    return {
+      replyText: stripAsterisks(formatCancelDeclinedText(kept || matchedOrder, true)),
+      leadUpdated: Boolean(regexExtracted.phone || regexExtracted.email),
+      orderUpdated: kept || matchedOrder,
+      extracted: {
+        phone: regexExtracted.phone || undefined,
+        email: regexExtracted.email || undefined,
+      },
+    };
+  }
+
+  // Fast deterministic handler for typed Yes/No when a cancellation confirmation is pending
+  if (pendingCancelOrder) {
+    if (isPositiveCancelConfirm(latestRawText)) {
+      const cancelled = await dataStore.updateEcommerceOrderStatus(
+        workspaceId,
+        pendingCancelOrder.id,
+        'Cancelled'
+      );
+      return {
+        replyText: stripAsterisks(
+          formatCancelCompletedText(cancelled || pendingCancelOrder, isBengaliLatest)
+        ),
+        leadUpdated: Boolean(regexExtracted.phone || regexExtracted.email),
+        orderUpdated: cancelled || pendingCancelOrder,
+        extracted: {
+          phone: regexExtracted.phone || undefined,
+          email: regexExtracted.email || undefined,
+        },
+      };
+    }
+    if (isNegativeCancelDecline(latestRawText)) {
+      const kept = await dataStore.setEcommerceOrderCancellationRequested(
+        workspaceId,
+        pendingCancelOrder.id,
+        false
+      );
+      return {
+        replyText: stripAsterisks(
+          formatCancelDeclinedText(kept || pendingCancelOrder, isBengaliLatest)
+        ),
+        leadUpdated: Boolean(regexExtracted.phone || regexExtracted.email),
+        orderUpdated: kept || pendingCancelOrder,
+        extracted: {
+          phone: regexExtracted.phone || undefined,
+          email: regexExtracted.email || undefined,
+        },
+      };
+    }
+  }
+
+  const recentCustomerQueries = publicMessages
+    .filter((m) => m.senderType === 'customer' && m.content?.trim())
+    .slice(-4)
+    .map((m) => m.content)
+    .join(' ');
+  const ecomActive = Boolean(ecommerceConfig.enabled && ecommerceProducts.length > 0);
+  const productSearch = ecomActive
+    ? searchProductsByKeyword(ecommerceProducts, recentCustomerQueries, 8)
+    : null;
+  const ecommerceContextText =
+    ecomActive && productSearch
+      ? [
+          `Store Name: ${ecommerceConfig.storeName || 'Our Online Store'}${
+            ecommerceConfig.storeUrl ? ` (${ecommerceConfig.storeUrl})` : ''
+          }`,
+          `Currency: ${ecommerceConfig.currency || 'BDT'}`,
+          `Delivery Charge Inside Dhaka/City: ${ecommerceConfig.deliveryChargeInside} ${ecommerceConfig.currency || 'BDT'} | Outside Dhaka: ${ecommerceConfig.deliveryChargeOutside} ${ecommerceConfig.currency || 'BDT'}`,
+          `Cash on Delivery: ${ecommerceConfig.cashOnDelivery ? 'Available' : 'Not available'}`,
+          ...(advancePaymentNumber
+            ? [`Advance Payment Phone Number (bKash / Nagad / Rocket): ${advancePaymentNumber}`]
+            : []),
+          formatProductsForAiPrompt(productSearch, ecommerceConfig.currency || 'BDT'),
+        ].join('\n')
+      : '';
+
+  const customerOrdersContextText = customerOrders.length
+    ? customerOrders
+        .map(
+          (o) =>
+            `- Order ID: ${o.id} | Order Number: ${o.orderNumber} | Status: ${o.status} | Total: ${o.total} ${o.currency} | Items: ${o.items
+              .map((i) => `${i.productName} x${i.quantity}`)
+              .join(', ')} | Cancellation Confirmation Pending: ${
+              o.cancellationRequestedAt ? 'YES' : 'NO'
+            }`
+        )
+        .join('\n')
+    : '';
+
+  const lookupResult = paymentOrOrderLookupTrigger
+    ? verifyAndFindPaymentOrOrderLookup({
+        payments: await dataStore.listEcommercePayments(workspaceId),
+        orders: await dataStore.listEcommerceOrders(workspaceId),
+        customerText: recentCustomerVerificationText,
+        latestMessageText: latestRawText,
+        ownConversationId: conversation.id,
+        ownContactId: contactId,
+        ownPhone: existingProfile?.collectedPhone,
+      })
+    : null;
+  const verifiedLookupContextText = lookupResult
+    ? formatVerifiedLookupForAiPrompt(lookupResult, ecommerceConfig.currency || 'BDT')
+    : '';
+  const needsVerificationNotice = Boolean(lookupResult?.needsVerification);
+
   const brain = formatBrainContext(brainEntries);
-  const leadStatus = buildLeadStatusSection(preSyncedProfile, collectLeadInfo);
+  const leadStatus = buildLeadStatusSection(preSyncedProfile, collectLeadInfo, contactName);
 
   const systemInstruction = [
     'You are a real, warm, friendly human-like customer support team member using RelayDesk AI.',
@@ -434,12 +689,48 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     'HUMAN STYLE RULE: Sound genuinely human, polite, empathetic, and natural — never robotic. Draw inspiration from the Human-Like Message Examples provided below.',
     'CRITICAL LANGUAGE RULE: Detect the exact language and script of the customer TARGET MESSAGE (the latest customer message). Use earlier messages for full conversation context, and write your entire reply in the exact same language and script as that TARGET MESSAGE (for example: Bengali/বাংলা, Banglish/Romanized Bengali, English, Arabic, Hindi, Spanish, French, etc.).',
     'CONTEXT & BRAIN RULE: Prioritize the AI Brain Knowledge, Custom Rules, and Workspace Knowledge Base below. Address attached screenshots/images if present. Do not repeat already-answered questions.',
+    isRealValue(contactName)
+      ? `PERMANENT SOCIAL MEDIA NAME RULE: The customer account name from social media ("${contactName}") is permanently locked and CANNOT be changed. Even if the customer requests to change their name in the chat or gives a different name to replace it, keep using "${contactName}" and politely explain in the customer language that their name from social media is permanent and cannot be changed.`
+      : '',
     leadStatus.shouldAsk
       ? `LEAD INFO COLLECTION RULE: The following user details are still MISSING from our user database: ${leadStatus.missing.join(', ')}. First answer the user message helpfully, then at the end of the same message politely and naturally ask the user to share ONLY the details that are still missing and NOT already provided in the conversation or latest message. Do NOT ask again for any detail that is already saved or just shared by the customer.`
       : 'LEAD INFO RULE: All required user contact details are saved (or collection is disabled). Do NOT ask again for name, phone, or email.',
     'EXTRACTION RULE: Carefully inspect the customer messages and extract any real Name, Mobile Number, Email Address, or short useful fact/preference the customer explicitly shared about themselves. Leave a field empty string "" if the customer did NOT share it in the chat (do not copy generic display handles or placeholders).',
+    advancePaymentNumber
+      ? `ADVANCE PAYMENT RULE: If the customer asks about advance payment (অগ্রিম পেমেন্ট, advance, booking fee, bKash, Nagad, Rocket, payment number, how to pay in advance), ALWAYS clearly provide our payment phone number: ${advancePaymentNumber}.`
+      : '',
+    [
+      'THIRD-PARTY PAYMENT & ORDER VERIFICATION RULE (STRICT PRIVACY):',
+      '- If a user searches or asks about another user payment status, payment ID, phone number, name, or order status:',
+      '- ONLY share payment or order details that appear under VERIFIED PAYMENT & ORDER LOOKUP RECORDS below.',
+      '- When a record IS verified there, accurately share the Payment ID, Payment Status, Amount, Payment Method, Order Number, Order Status, Items, and Date in the customer language.',
+      '- If a lookup is NOT verified (marked UNVERIFIED LOOKUP or no matching verified record), NEVER confirm whether a record exists and NEVER guess or reveal any other user phone number, name, payment ID, amount, or order status.',
+      '- Instead, politely ask the customer to provide at least 2 valid matching details: Payment ID or Order Number, Phone Number, and Customer Name.',
+    ].join('\n'),
+    customerOrders.length > 0
+      ? [
+          'ORDER CANCELLATION RULE (MANDATORY YES/NO CONFIRMATION):',
+          '- NEVER cancel an order immediately on the customer first cancellation request.',
+          '- When the customer asks to cancel an order (e.g., "order cancel", "অর্ডার বাতিল করতে চাই"), set cancelIntent.action to "request_confirm" and cancelIntent.orderId to the matching Order ID from Customer Active Orders below, and politely ask them to confirm by choosing হ্যাঁ (Yes) or না (No).',
+          '- ONLY when an order ALREADY shows Cancellation Confirmation Pending: YES and the customer explicitly confirms Yes/হ্যাঁ, set cancelIntent.action to "confirm_yes" and cancelIntent.orderId.',
+          '- When an order shows Cancellation Confirmation Pending: YES and the customer declines No/না, set cancelIntent.action to "decline_no" and cancelIntent.orderId.',
+          '- Do NOT claim an order is cancelled unless cancelIntent.action is "confirm_yes".',
+        ].join('\n')
+      : '',
+    ecomActive
+      ? [
+          'ECOMMERCE PRODUCT SEARCH & ORDER RULE:',
+          '- Whenever the customer asks about any product, price, stock, quantity, size/variant, or details, match it strictly against the Store Product Catalog below and clearly share the exact Product Name, Price (and Sale Price if available), Stock Quantity available, Variants, and key details.',
+          '- NEVER invent a product, price, or stock number that is not listed in the catalog below. If no matching product is found, politely say it is currently unavailable or not found in the catalog.',
+          '- If the customer wants to ORDER a product: first verify the requested quantity is available in stock. Then check if we have ALL required order details: (1) exact Product ID and Quantity, (2) Customer Full Name, (3) Mobile Number, (4) Full Delivery Address.',
+          '- If ANY of those order details are missing, set shouldCreateOrder to false and politely ask ONLY for the missing details in the customer language.',
+          '- Only when the customer clearly confirms they want to place the order AND all required details (Product ID, Quantity, Name, Mobile Number, Delivery Address) are known (either from saved record or conversation), set shouldCreateOrder to true and fill orderIntent accurately. Do NOT write a fake order number yourself — our server will automatically create the real order and append the official Order Confirmation receipt to your reply.',
+        ].join('\n')
+      : '',
     'Return valid JSON matching the requested schema.',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const promptText = [
     `Channel: ${conversation.channel}`,
@@ -457,6 +748,26 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     '',
     'Workspace Knowledge Base:',
     formatKnowledgeContext(knowledge),
+    ...(ecomActive ? ['', 'Ecommerce Store & Live Product Catalog:', ecommerceContextText] : []),
+    ...(!ecomActive && advancePaymentNumber
+      ? ['', `Advance Payment Phone Number (bKash / Nagad / Rocket): ${advancePaymentNumber}`]
+      : []),
+    ...(customerOrdersContextText
+      ? ['', 'Customer Active Orders (for cancellation requests):', customerOrdersContextText]
+      : []),
+    ...(verifiedLookupContextText
+      ? [
+          '',
+          'VERIFIED PAYMENT & ORDER LOOKUP RECORDS (verification PASSED — share exact Payment ID, Payment Status, Amount, Payment Method, Order Number, Order Status, Items, and Date when asked; NEVER invent records):',
+          verifiedLookupContextText,
+        ]
+      : []),
+    ...(needsVerificationNotice
+      ? [
+          '',
+          'UNVERIFIED LOOKUP NOTICE: The customer has not yet provided valid matching verification information for this order/payment (either missing details or mismatched phone/ID). Do NOT confirm whether any record exists, and NEVER reveal another user phone number, name, payment ID, amount, or order status. Politely ask the customer to provide at least 2 valid matching details (Payment ID or Order Number, Phone Number, and Customer Name).',
+        ]
+      : []),
     '',
     'Current Saved User Database Record:',
     leadStatus.text,
@@ -464,7 +775,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     'Previous Conversation Messages (chronological):',
     transcript,
     '',
-    'Generate the reply (NO * character anywhere!) and extract any user-provided name, mobile number, email, and short note:',
+    'Generate the reply (NO * character anywhere!), extract any user-provided name/phone/email/note, fill orderIntent if confirming a new order, and fill cancelIntent if requesting/confirming/declining order cancellation:',
   ].join('\n');
 
   const input = imageBlock
@@ -503,6 +814,58 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
             type: 'string',
             description: 'Optional short 1-sentence summary note about what the user needs or prefers.',
           },
+          ...(ecomActive
+            ? {
+                orderIntent: {
+                  type: 'object',
+                  description:
+                    'Fill only when customer explicitly confirms placing an order and all required details are present.',
+                  properties: {
+                    shouldCreateOrder: { type: 'boolean' },
+                    items: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          productId: { type: 'string' },
+                          quantity: { type: 'integer' },
+                          variant: { type: 'string' },
+                        },
+                        required: ['productId', 'quantity'],
+                      },
+                    },
+                    customerName: { type: 'string' },
+                    customerPhone: { type: 'string' },
+                    customerEmail: { type: 'string' },
+                    deliveryAddress: { type: 'string' },
+                    city: { type: 'string' },
+                    paymentMethod: {
+                      type: 'string',
+                      enum: ['COD', 'bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'],
+                    },
+                    note: { type: 'string' },
+                  },
+                  required: ['shouldCreateOrder'],
+                },
+              }
+            : {}),
+          ...(customerOrders.length > 0
+            ? {
+                cancelIntent: {
+                  type: 'object',
+                  description:
+                    'Order cancellation confirmation state machine. Always use request_confirm first before confirm_yes.',
+                  properties: {
+                    action: {
+                      type: 'string',
+                      enum: ['none', 'request_confirm', 'confirm_yes', 'decline_no'],
+                    },
+                    orderId: { type: 'string' },
+                  },
+                  required: ['action'],
+                },
+              }
+            : {}),
         },
         required: ['reply', 'extractedName', 'extractedPhone', 'extractedEmail'],
       },
@@ -515,6 +878,26 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
   let extractedPhone = '';
   let extractedEmail = '';
   let userNote = '';
+  let orderIntent:
+    | {
+        shouldCreateOrder?: boolean;
+        items?: Array<{ productId?: string; quantity?: number; variant?: string }>;
+        customerName?: string;
+        customerPhone?: string;
+        customerEmail?: string;
+        deliveryAddress?: string;
+        city?: string;
+        paymentMethod?: string;
+        note?: string;
+      }
+    | undefined;
+
+  let cancelIntent:
+    | {
+        action?: 'none' | 'request_confirm' | 'confirm_yes' | 'decline_no';
+        orderId?: string;
+      }
+    | undefined;
 
   try {
     const parsed = JSON.parse(rawText) as {
@@ -523,12 +906,20 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       extractedPhone?: unknown;
       extractedEmail?: unknown;
       userNote?: unknown;
+      orderIntent?: typeof orderIntent;
+      cancelIntent?: typeof cancelIntent;
     };
     if (typeof parsed.reply === 'string') reply = parsed.reply;
     if (typeof parsed.extractedName === 'string') extractedName = parsed.extractedName.trim();
     if (typeof parsed.extractedPhone === 'string') extractedPhone = parsed.extractedPhone.trim();
     if (typeof parsed.extractedEmail === 'string') extractedEmail = parsed.extractedEmail.trim();
     if (typeof parsed.userNote === 'string') userNote = parsed.userNote.trim();
+    if (parsed.orderIntent && typeof parsed.orderIntent === 'object') {
+      orderIntent = parsed.orderIntent;
+    }
+    if (parsed.cancelIntent && typeof parsed.cancelIntent === 'object') {
+      cancelIntent = parsed.cancelIntent;
+    }
   } catch {
     reply = rawText;
   }
@@ -556,22 +947,193 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       : '';
   const finalNote = stripAsterisks(userNote).slice(0, 400);
 
-  const hasLeadData = Boolean(
-    finalName || finalPhone || finalEmail || finalNote || regexExtracted.phone || regexExtracted.email
-  );
-  let leadUpdated = Boolean(regexExtracted.phone || regexExtracted.email);
+  let orderCreated: EcommerceOrder | undefined;
+  let orderUpdated: EcommerceOrder | undefined;
+  let cancelPrompt: { orderId: string; orderNumber: string; isBengali: boolean } | undefined;
+  const isBengaliReply = /[\u0980-\u09FF]/.test(focusMessage?.content || reply);
 
-  if (hasLeadData || !existingProfile) {
+  if (customerOrders.length > 0 && cancelIntent?.action && cancelIntent.action !== 'none') {
+    const matchedOrder =
+      (cancelIntent.orderId
+        ? customerOrders.find((o) => o.id === cancelIntent!.orderId)
+        : undefined) ||
+      (cancelIntent.action === 'request_confirm' && customerOrders.length === 1
+        ? customerOrders[0]
+        : pendingCancelOrder);
+
+    if (matchedOrder) {
+      if (cancelIntent.action === 'request_confirm') {
+        const flagged = await dataStore.setEcommerceOrderCancellationRequested(
+          workspaceId,
+          matchedOrder.id,
+          true
+        );
+        if (flagged) {
+          orderUpdated = flagged;
+          cancelPrompt = {
+            orderId: flagged.id,
+            orderNumber: flagged.orderNumber,
+            isBengali: isBengaliReply,
+          };
+          const promptBlock = formatCancelConfirmPromptText(flagged, isBengaliReply);
+          reply = stripAsterisks(`${reply}\n\n${promptBlock}`);
+        }
+      } else if (cancelIntent.action === 'confirm_yes' && matchedOrder.cancellationRequestedAt) {
+        const cancelled = await dataStore.updateEcommerceOrderStatus(
+          workspaceId,
+          matchedOrder.id,
+          'Cancelled'
+        );
+        if (cancelled) {
+          orderUpdated = cancelled;
+          reply = stripAsterisks(formatCancelCompletedText(cancelled, isBengaliReply));
+        }
+      } else if (cancelIntent.action === 'decline_no' && matchedOrder.cancellationRequestedAt) {
+        const kept = await dataStore.setEcommerceOrderCancellationRequested(
+          workspaceId,
+          matchedOrder.id,
+          false
+        );
+        if (kept) {
+          orderUpdated = kept;
+          reply = stripAsterisks(formatCancelDeclinedText(kept, isBengaliReply));
+        }
+      } else if (cancelIntent.action === 'confirm_yes' && !matchedOrder.cancellationRequestedAt) {
+        // Server-side safeguard: never cancel without first asking Yes/No confirmation
+        const flagged = await dataStore.setEcommerceOrderCancellationRequested(
+          workspaceId,
+          matchedOrder.id,
+          true
+        );
+        if (flagged) {
+          orderUpdated = flagged;
+          cancelPrompt = {
+            orderId: flagged.id,
+            orderNumber: flagged.orderNumber,
+            isBengali: isBengaliReply,
+          };
+          reply = stripAsterisks(formatCancelConfirmPromptText(flagged, isBengaliReply));
+        }
+      }
+    }
+  }
+
+  if (ecomActive && orderIntent?.shouldCreateOrder && Array.isArray(orderIntent.items)) {
+    const validItems = orderIntent.items
+      .filter((it) => typeof it?.productId === 'string' && it.productId.trim())
+      .map((it) => ({
+        productId: it.productId!.trim(),
+        quantity: Math.floor(Number(it.quantity || 1)),
+        variant: typeof it.variant === 'string' ? it.variant.trim() : '',
+      }))
+      .filter((it) => it.quantity > 0);
+
+    const ordName = (
+      (isRealValue(orderIntent.customerName) ? orderIntent.customerName : '') ||
+      finalName ||
+      (isRealValue(preSyncedProfile?.collectedName) ? preSyncedProfile!.collectedName : '')
+    ).trim();
+    const ordPhoneCandidate = normalizeDigits(orderIntent.customerPhone || '').trim();
+    const ordPhone = (
+      (isCleanPhone(ordPhoneCandidate) ? ordPhoneCandidate : '') ||
+      finalPhone ||
+      (isRealValue(preSyncedProfile?.collectedPhone) ? preSyncedProfile!.collectedPhone : '')
+    ).trim();
+    const ordEmail = (
+      orderIntent.customerEmail ||
+      finalEmail ||
+      (isRealValue(preSyncedProfile?.collectedEmail) ? preSyncedProfile!.collectedEmail : '')
+    ).trim();
+    const ordAddress = (orderIntent.deliveryAddress || '').trim();
+    const allowedPayments: EcommercePaymentMethod[] = [
+      'COD',
+      'bKash',
+      'Nagad',
+      'Rocket',
+      'Card',
+      'Bank',
+      'Other',
+    ];
+    const ordPayment = allowedPayments.includes(orderIntent.paymentMethod as EcommercePaymentMethod)
+      ? (orderIntent.paymentMethod as EcommercePaymentMethod)
+      : 'COD';
+
+    if (validItems.length > 0 && ordName && ordPhone && ordAddress.length >= 4) {
+      const orderRes = await dataStore.createEcommerceOrder(workspaceId, {
+        conversationId: conversation.id,
+        contactId,
+        channel: conversation.channel,
+        source: 'ai',
+        customerName: ordName.slice(0, 120),
+        customerPhone: ordPhone.slice(0, 40),
+        customerEmail: ordEmail.slice(0, 180),
+        deliveryAddress: ordAddress.slice(0, 400),
+        city: typeof orderIntent.city === 'string' ? orderIntent.city.trim().slice(0, 80) : '',
+        paymentMethod: ordPayment,
+        note: typeof orderIntent.note === 'string' ? stripAsterisks(orderIntent.note).slice(0, 300) : '',
+        items: validItems,
+      });
+
+      if (orderRes.ok) {
+        orderCreated = orderRes.order;
+        const receipt = formatOrderConfirmationText({
+          orderNumber: orderRes.order.orderNumber,
+          customerName: orderRes.order.customerName,
+          customerPhone: orderRes.order.customerPhone,
+          deliveryAddress: orderRes.order.deliveryAddress,
+          items: orderRes.order.items,
+          subtotal: orderRes.order.subtotal,
+          deliveryCharge: orderRes.order.deliveryCharge,
+          total: orderRes.order.total,
+          currency: orderRes.order.currency,
+          paymentMethod: orderRes.order.paymentMethod,
+          status: orderRes.order.status,
+          isBengali: isBengaliReply,
+        });
+        reply = stripAsterisks(`${reply}\n\n${receipt}`);
+      } else {
+        const failLine = isBengaliReply
+          ? `দুঃখিত, এই মুহূর্তে অর্ডারটি সম্পন্ন করা যায়নি: ${orderRes.error}`
+          : `Sorry, we could not complete this order right now: ${orderRes.error}`;
+        reply = stripAsterisks(`${reply}\n\n${failLine}`);
+      }
+    }
+  }
+
+  const isThirdPartyLookupTurn =
+    isExplicitThirdPartyLookup ||
+    Boolean(lookupResult?.hasMismatch) ||
+    Boolean(lookupResult?.verifiedPayments.some((m) => !m.isOwnRecord)) ||
+    Boolean(lookupResult?.verifiedOrders.some((m) => !m.isOwnRecord)) ||
+    Boolean(lookupResult?.needsVerification);
+  const safePhoneToPersist = isThirdPartyLookupTurn ? '' : finalPhone;
+  const safeNameToPersist = isThirdPartyLookupTurn ? '' : finalName;
+
+  const hasLeadData = Boolean(
+    safeNameToPersist || safePhoneToPersist || finalEmail || finalNote || (shouldAutoSavePhone && regexExtracted.phone) || regexExtracted.email
+  );
+  let leadUpdated = Boolean((shouldAutoSavePhone && regexExtracted.phone) || regexExtracted.email);
+
+  if (hasLeadData || !existingProfile || orderCreated) {
+    const permanentName = isRealValue(contactName)
+      ? contactName.trim()
+      : isRealValue(existingProfile?.collectedName)
+      ? existingProfile!.collectedName.trim()
+      : '';
     await dataStore.upsertAiUserProfile(workspaceId, contactId, {
       conversationId: conversation.id,
       channel: conversation.channel,
-      collectedName: finalName || undefined,
-      collectedPhone: finalPhone || undefined,
-      collectedEmail: finalEmail || undefined,
-      summaryNotes: finalNote || undefined,
+      collectedName: permanentName || safeNameToPersist || orderCreated?.customerName || undefined,
+      collectedPhone: safePhoneToPersist || orderCreated?.customerPhone || undefined,
+      collectedEmail: finalEmail || orderCreated?.customerEmail || undefined,
+      summaryNotes:
+        finalNote ||
+        (orderCreated
+          ? `Ordered ${orderCreated.orderNumber} (${orderCreated.total} ${orderCreated.currency})`
+          : undefined),
       sourceMessage: focusMessage?.content?.slice(0, 180),
     });
-    if (finalName || finalPhone || finalEmail || finalNote) {
+    if (safeNameToPersist || safePhoneToPersist || finalEmail || finalNote || orderCreated) {
       leadUpdated = true;
     }
   }
@@ -579,10 +1141,13 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
   return {
     replyText: reply,
     leadUpdated,
+    orderCreated,
+    orderUpdated,
+    cancelPrompt,
     extracted: {
-      name: finalName || undefined,
-      phone: finalPhone || undefined,
-      email: finalEmail || undefined,
+      name: safeNameToPersist || orderCreated?.customerName || undefined,
+      phone: safePhoneToPersist || orderCreated?.customerPhone || undefined,
+      email: finalEmail || orderCreated?.customerEmail || undefined,
       note: finalNote || undefined,
     },
   };
@@ -613,12 +1178,22 @@ export async function generateConversationSuggestions(params: {
   }
 
   const { transcript, focusMessage } = buildConversationTranscript(conversation, contactName);
-  const [imageBlock, brainEntries] = await Promise.all([
+  const [imageBlock, brainEntries, ecommerceConfig, ecommerceProducts] = await Promise.all([
     resolveAttachmentImage(workspaceId, focusMessage?.attachment),
     dataStore.listAiBrainEntries(workspaceId, { contactId: conversation.contactId, onlyActive: true }),
+    dataStore.getEcommerceConfig(workspaceId),
+    dataStore.listEcommerceProducts(workspaceId, { onlyActive: true }),
   ]);
   const brain = formatBrainContext(brainEntries);
+  const ecomContext =
+    ecommerceConfig.enabled && ecommerceProducts.length > 0
+      ? formatProductsForAiPrompt(
+          searchProductsByKeyword(ecommerceProducts, focusMessage?.content || transcript, 6),
+          ecommerceConfig.currency || 'BDT'
+        )
+      : '';
 
+  const advancePaymentNumber = (ecommerceConfig.advancePaymentNumber || '01870988047').trim();
   const promptText = [
     `Tone: ${settings.tone}`,
     `Channel: ${conversation.channel} | Customer: ${contactName}`,
@@ -628,11 +1203,15 @@ export async function generateConversationSuggestions(params: {
     brain.humanMessagesText,
     'Knowledge Base:',
     formatKnowledgeContext(knowledge),
+    ...(advancePaymentNumber
+      ? [`Advance Payment Phone Number (bKash/Nagad/Rocket): ${advancePaymentNumber}`]
+      : []),
+    ...(ecomContext ? ['Ecommerce Product Matches:', ecomContext] : []),
     '',
     'Conversation History:',
     transcript,
     '',
-    'Generate 2 distinct, concise, warm human-like draft replies written in the exact language used by the customer. NEVER use the asterisk (*) character.',
+    'Generate 2 distinct, concise, warm human-like draft replies written in the exact language used by the customer. If asked about advance payment, include the payment phone number. NEVER use the asterisk (*) character.',
   ].join('\n');
 
   const input = imageBlock

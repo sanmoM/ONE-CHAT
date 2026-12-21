@@ -23,6 +23,14 @@ import {
   Conversation,
   ConversationStatus,
   DashboardMetrics,
+  EcommerceOrder,
+  EcommerceOrderStatus,
+  EcommercePaymentMethod,
+  EcommercePaymentRecord,
+  EcommercePaymentRecordStatus,
+  EcommercePlatform,
+  EcommerceProduct,
+  EcommercePublicConfig,
   Message,
   MessengerServerState,
   NgrokStatus,
@@ -818,4 +826,137 @@ export const settingsApi = {
   listSessions: () => httpClient.get<ActiveSession[]>('/auth/sessions').then((r) => r.data),
   revokeSession: (sessionId: string) =>
     httpClient.delete<ActiveSession[]>(`/auth/sessions/${sessionId}`).then((r) => r.data),
+};
+
+export const ecommerceApi = {
+  getOverview: (): Promise<{
+    config: EcommercePublicConfig;
+    products: EcommerceProduct[];
+    orders: EcommerceOrder[];
+    payments: EcommercePaymentRecord[];
+  }> => httpClient.get('/ecommerce/overview').then((r) => r.data),
+  searchProducts: (q: string): Promise<{
+    matches: Array<EcommerceProduct & { score: number }>;
+    catalogSample: EcommerceProduct[];
+    tokens: string[];
+    totalActive: number;
+  }> => httpClient.get('/ecommerce/search', { params: { q } }).then((r) => r.data),
+  updateConfig: (payload: {
+    enabled?: boolean;
+    storeName?: string;
+    storeUrl?: string;
+    platform?: EcommercePlatform;
+    apiBaseUrl?: string;
+    apiKey?: string;
+    apiSecret?: string;
+    clearApiKey?: boolean;
+    clearApiSecret?: boolean;
+    currency?: string;
+    deliveryChargeInside?: number;
+    deliveryChargeOutside?: number;
+    cashOnDelivery?: boolean;
+    autoConfirmOrders?: boolean;
+    autoReduceStock?: boolean;
+    advancePaymentNumber?: string;
+    paymentApiUrl?: string;
+    paymentApiKey?: string;
+    clearPaymentApiKey?: boolean;
+  }) => httpClient.put<EcommercePublicConfig>('/ecommerce/config', payload).then((r) => r.data),
+  syncProducts: () =>
+    httpClient
+      .post<{
+        ok: boolean;
+        fetched: number;
+        created: number;
+        updated: number;
+        config: EcommercePublicConfig;
+      }>('/ecommerce/sync')
+      .then((r) => r.data),
+  createProduct: (payload: Omit<EcommerceProduct, 'id' | 'updatedAt' | 'source' | 'externalId'>) =>
+    httpClient.post<EcommerceProduct>('/ecommerce/products', payload).then((r) => r.data),
+  updateProduct: (
+    payload: { id: string } & Partial<Omit<EcommerceProduct, 'id' | 'updatedAt' | 'source'>>
+  ) => {
+    const { id, ...patch } = payload;
+    return httpClient.patch<EcommerceProduct>(`/ecommerce/products/${id}`, patch).then((r) => r.data);
+  },
+  deleteProduct: (id: string) =>
+    httpClient.delete(`/ecommerce/products/${id}`).then(() => undefined),
+  importProducts: (
+    products: Array<Omit<EcommerceProduct, 'id' | 'updatedAt' | 'source' | 'externalId'>>
+  ) =>
+    httpClient
+      .post<{ ok: boolean; total: number; created: number; updated: number }>(
+        '/ecommerce/products/import',
+        { products }
+      )
+      .then((r) => r.data),
+  seedDemoProducts: () =>
+    httpClient
+      .post<{
+        ok: boolean;
+        created: number;
+        updated: number;
+        total: number;
+        config: EcommercePublicConfig;
+      }>('/ecommerce/seed-demo')
+      .then((r) => r.data),
+  createOrder: (payload: {
+    customerName: string;
+    customerPhone: string;
+    customerEmail?: string;
+    deliveryAddress: string;
+    city?: string;
+    paymentMethod?: EcommercePaymentMethod;
+    note?: string;
+    items: Array<{ productId: string; quantity: number; variant?: string }>;
+  }) => httpClient.post<EcommerceOrder>('/ecommerce/orders', payload).then((r) => r.data),
+  updateOrderStatus: (payload: { id: string; status: EcommerceOrderStatus }) =>
+    httpClient
+      .patch<EcommerceOrder>(`/ecommerce/orders/${payload.id}/status`, { status: payload.status })
+      .then((r) => r.data),
+  updateOrderCancelRequest: (payload: { id: string; requested: boolean }) =>
+    httpClient
+      .patch<EcommerceOrder>(`/ecommerce/orders/${payload.id}/cancel-request`, {
+        requested: payload.requested,
+      })
+      .then((r) => r.data),
+  deleteOrder: (id: string) =>
+    httpClient.delete(`/ecommerce/orders/${id}`).then(() => undefined),
+  searchPayments: (q: string): Promise<{
+    query: string;
+    total: number;
+    matches: EcommercePaymentRecord[];
+  }> => httpClient.get('/ecommerce/payments/search', { params: { q } }).then((r) => r.data),
+  createPayment: (payload: {
+    paymentId: string;
+    orderNumber?: string;
+    customerName: string;
+    customerPhone: string;
+    amount: number;
+    currency?: string;
+    method?: EcommercePaymentMethod;
+    status?: EcommercePaymentRecordStatus;
+    reference?: string;
+    note?: string;
+    paidAt?: string;
+  }) => httpClient.post<EcommercePaymentRecord>('/ecommerce/payments', payload).then((r) => r.data),
+  seedDemoPayments: () =>
+    httpClient
+      .post<{ ok: boolean; created: number; updated: number; total: number }>(
+        '/ecommerce/payments/seed-demo'
+      )
+      .then((r) => r.data),
+  syncPayments: () =>
+    httpClient
+      .post<{
+        ok: boolean;
+        fetched: number;
+        created: number;
+        updated: number;
+        config: EcommercePublicConfig;
+      }>('/ecommerce/payments/sync')
+      .then((r) => r.data),
+  deletePayment: (id: string) =>
+    httpClient.delete(`/ecommerce/payments/${id}`).then(() => undefined),
 };

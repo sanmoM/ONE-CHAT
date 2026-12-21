@@ -13,6 +13,7 @@ import { createAutomationsRouter } from './routes/automations';
 import { createBillingRouter } from './routes/billing';
 import channelsRouter from './routes/channels';
 import contactsRouter from './routes/contacts';
+import { createEcommerceRouter } from './routes/ecommerce';
 import { createInboxRouter } from './routes/inbox';
 import { registerMessengerRoutes } from './routes/messenger';
 import { createNgrokRouter } from './routes/ngrok';
@@ -125,6 +126,7 @@ async function startServer() {
   app.use('/api/v1/contacts', contactsRouter);
   app.use('/api/v1', createTeamRouter(io));
   app.use('/api/v1/ai', createAiRouter(io));
+  app.use('/api/v1/ecommerce', createEcommerceRouter(io));
   app.use('/api/v1/automations', createAutomationsRouter(io));
   app.use('/api/v1/billing', createBillingRouter(io));
   app.use('/api/v1/settings', settingsRouter);

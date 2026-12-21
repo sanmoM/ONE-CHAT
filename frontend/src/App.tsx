@@ -13,6 +13,7 @@ import { ContactsPage } from '@/pages/ContactsPage';
 import { AutomationPage } from '@/pages/AutomationPage';
 import { AnalyticsPage } from '@/pages/AnalyticsPage';
 import { AiAssistantPage } from '@/pages/AiAssistantPage';
+import { EcommercePage } from '@/pages/EcommercePage';
 import { TeamPage } from '@/pages/TeamPage';
 import { WidgetPage } from '@/pages/WidgetPage';
 import { BillingPage } from '@/pages/BillingPage';
@@ -89,6 +90,8 @@ function MainRouter() {
         return <AnalyticsPage />;
       case 'ai-assistant':
         return <AiAssistantPage />;
+      case 'ecommerce':
+        return <EcommercePage />;
       case 'team':
         return <TeamPage />;
       case 'widget':

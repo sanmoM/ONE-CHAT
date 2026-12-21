@@ -412,3 +412,140 @@ export interface TelegramWebhookLogEntry {
   timestamp: string;
 }
 
+export type EcommercePlatform = 'manual' | 'woocommerce' | 'shopify' | 'custom';
+
+export interface EcommerceConfig {
+  enabled: boolean;
+  storeName: string;
+  storeUrl: string;
+  platform: EcommercePlatform;
+  apiBaseUrl: string;
+  apiKey: string;
+  apiSecret: string;
+  currency: string;
+  deliveryChargeInside: number;
+  deliveryChargeOutside: number;
+  cashOnDelivery: boolean;
+  autoConfirmOrders: boolean;
+  autoReduceStock: boolean;
+  advancePaymentNumber: string;
+  paymentApiUrl: string;
+  paymentApiKey: string;
+  lastPaymentSyncAt?: string;
+  lastPaymentSyncStatus?: string;
+  lastSyncedAt?: string;
+  lastSyncStatus?: string;
+  updatedAt: string;
+}
+
+export interface EcommercePublicConfig {
+  enabled: boolean;
+  storeName: string;
+  storeUrl: string;
+  platform: EcommercePlatform;
+  apiBaseUrl: string;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  hasApiSecret: boolean;
+  currency: string;
+  deliveryChargeInside: number;
+  deliveryChargeOutside: number;
+  cashOnDelivery: boolean;
+  autoConfirmOrders: boolean;
+  autoReduceStock: boolean;
+  advancePaymentNumber: string;
+  paymentApiUrl: string;
+  hasPaymentApiKey: boolean;
+  maskedPaymentApiKey: string;
+  lastPaymentSyncAt?: string;
+  lastPaymentSyncStatus?: string;
+  lastSyncedAt?: string;
+  lastSyncStatus?: string;
+  updatedAt: string;
+}
+
+export interface EcommerceProduct {
+  id: string;
+  sku: string;
+  name: string;
+  description: string;
+  category: string;
+  price: number;
+  salePrice?: number | null;
+  currency: string;
+  stock: number;
+  unit: string;
+  variants: string[];
+  imageUrl?: string;
+  productUrl?: string;
+  keywords: string[];
+  active: boolean;
+  source: 'manual' | 'sync' | 'import';
+  externalId?: string;
+  updatedAt: string;
+}
+
+export type EcommerceOrderStatus =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Processing'
+  | 'Shipped'
+  | 'Delivered'
+  | 'Cancelled';
+
+export type EcommercePaymentMethod = 'COD' | 'bKash' | 'Nagad' | 'Rocket' | 'Card' | 'Bank' | 'Other';
+
+export interface EcommerceOrderItem {
+  productId: string;
+  productName: string;
+  sku?: string;
+  quantity: number;
+  unitPrice: number;
+  variant?: string;
+  lineTotal: number;
+}
+
+export interface EcommerceOrder {
+  id: string;
+  orderNumber: string;
+  conversationId?: string;
+  contactId?: string;
+  channel: ChannelType;
+  source: 'ai' | 'manual';
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  deliveryAddress: string;
+  city?: string;
+  items: EcommerceOrderItem[];
+  subtotal: number;
+  deliveryCharge: number;
+  total: number;
+  currency: string;
+  paymentMethod: EcommercePaymentMethod;
+  status: EcommerceOrderStatus;
+  cancellationRequestedAt?: string;
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type EcommercePaymentRecordStatus = 'Paid' | 'Pending' | 'Failed' | 'Refunded';
+
+export interface EcommercePaymentRecord {
+  id: string;
+  paymentId: string;
+  orderNumber?: string;
+  customerName: string;
+  customerPhone: string;
+  amount: number;
+  currency: string;
+  method: EcommercePaymentMethod;
+  status: EcommercePaymentRecordStatus;
+  reference?: string;
+  note?: string;
+  source: 'demo' | 'sync' | 'manual';
+  paidAt: string;
+  createdAt: string;
+  updatedAt: string;
+}

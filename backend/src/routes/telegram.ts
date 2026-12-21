@@ -264,6 +264,13 @@ async function processTelegramUpdate(
       return { imported: false };
     }
     await dataStore.markTelegramMessageSeen(workspaceId, mid);
+    if (botToken && cq.id) {
+      void fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callback_query_id: cq.id }),
+      }).catch(() => {});
+    }
 
     const contact = await dataStore.upsertTelegramContact(workspaceId, chatId, nowIso, {
       firstName: cq.from?.first_name,

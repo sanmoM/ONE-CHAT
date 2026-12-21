@@ -13,6 +13,7 @@ export interface ServerToClientEvents {
   'messenger:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'telegram:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'ai:updated': (payload: { enabled?: boolean; autoReplyEnabled?: boolean; kind?: string }) => void;
+  'ecommerce:updated': (payload: { kind: string; orderId?: string; orderNumber?: string }) => void;
   'billing:updated': (payload: { planId: string; cadence: string; invoiceId?: string }) => void;
   'ngrok:status': (payload: { active: boolean; url: string | null }) => void;
   'notification:new': (payload: {
@@ -151,12 +152,17 @@ export function connectWorkspaceSocket(
     queryClient.invalidateQueries({ queryKey: queryKeys.widgetConfig });
   };
 
+  const handleEcommerceUpdated = () => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.ecommerce });
+  };
+
   socket.on('connect', handleConnect);
   socket.on('message:created', handleMessageCreated);
   socket.on('conversation:updated', handleConversationUpdated);
   socket.on('messenger:webhook', handleMessengerWebhook);
   socket.on('telegram:webhook', handleTelegramWebhook);
   socket.on('ai:updated', handleAiUpdated);
+  socket.on('ecommerce:updated', handleEcommerceUpdated);
   socket.on('billing:updated', handleBillingUpdated);
   socket.on('ngrok:status', handleNgrokStatus);
   socket.on('agent:availability', handleAgentAvailability);
@@ -174,6 +180,7 @@ export function connectWorkspaceSocket(
     socket.off('messenger:webhook', handleMessengerWebhook);
     socket.off('telegram:webhook', handleTelegramWebhook);
     socket.off('ai:updated', handleAiUpdated);
+    socket.off('ecommerce:updated', handleEcommerceUpdated);
     socket.off('billing:updated', handleBillingUpdated);
     socket.off('ngrok:status', handleNgrokStatus);
     socket.off('agent:availability', handleAgentAvailability);

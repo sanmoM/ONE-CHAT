@@ -1,6 +1,6 @@
 import { Server as SocketIOServer } from 'socket.io';
 import { dataStore } from '../store/dataStore';
-import type { Conversation, Message } from '../types';
+import type { Conversation, EcommerceOrder, Message } from '../types';
 import {
   generateConversationAiReplyWithLeadCapture,
   stripAsterisks,
@@ -26,6 +26,8 @@ export interface DispatchAiReplyResult {
   warning?: string;
   error?: string;
   statusCode?: number;
+  orderCreated?: EcommerceOrder;
+  orderUpdated?: EcommerceOrder;
 }
 
 export async function dispatchAiReplyToConversation(params: {
@@ -124,6 +126,9 @@ export async function dispatchAiReplyToConversation(params: {
 
   let replyText: string;
   let leadUpdated = false;
+  let orderCreated: EcommerceOrder | undefined;
+  let orderUpdated: EcommerceOrder | undefined;
+  let cancelPrompt: { orderId: string; orderNumber: string; isBengali: boolean } | undefined;
   try {
     const gen = await generateConversationAiReplyWithLeadCapture({
       workspaceId,
@@ -135,12 +140,23 @@ export async function dispatchAiReplyToConversation(params: {
     });
     replyText = stripAsterisks(gen.replyText);
     leadUpdated = gen.leadUpdated;
+    orderCreated = gen.orderCreated;
+    orderUpdated = gen.orderUpdated;
+    cancelPrompt = gen.cancelPrompt;
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to generate AI reply.';
     return { ok: false, statusCode: 502, error: message };
   }
   if (leadUpdated) {
     io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'brain' });
+  }
+  const changedOrder = orderCreated || orderUpdated;
+  if (changedOrder) {
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', {
+      kind: 'orders',
+      orderId: changedOrder.id,
+      orderNumber: changedOrder.orderNumber,
+    });
   }
 
   const nowIso = new Date().toISOString();
@@ -168,6 +184,18 @@ export async function dispatchAiReplyToConversation(params: {
               chat_id: chatId,
               text: replyText,
               ...(replyToMsgId ? { reply_to_message_id: replyToMsgId } : {}),
+              ...(cancelPrompt
+                ? {
+                    reply_markup: {
+                      inline_keyboard: [
+                        [
+                          { text: 'হ্যাঁ (Yes)', callback_data: `cancel_yes:${cancelPrompt.orderId}` },
+                          { text: 'না (No)', callback_data: `cancel_no:${cancelPrompt.orderId}` },
+                        ],
+                      ],
+                    },
+                  }
+                : {}),
             }),
           }
         );
@@ -222,6 +250,8 @@ export async function dispatchAiReplyToConversation(params: {
       message: aiMsg,
       delivered,
       warning,
+      orderCreated,
+      orderUpdated,
     };
   }
 
@@ -243,7 +273,25 @@ export async function dispatchAiReplyToConversation(params: {
           body: JSON.stringify({
             recipient: { id: psid },
             messaging_type: 'RESPONSE',
-            message: { text: replyText },
+            message: {
+              text: replyText,
+              ...(cancelPrompt
+                ? {
+                    quick_replies: [
+                      {
+                        content_type: 'text',
+                        title: 'হ্যাঁ (Yes)',
+                        payload: `cancel_yes:${cancelPrompt.orderId}`,
+                      },
+                      {
+                        content_type: 'text',
+                        title: 'না (No)',
+                        payload: `cancel_no:${cancelPrompt.orderId}`,
+                      },
+                    ],
+                  }
+                : {}),
+            },
           }),
         });
         const fbJson = (await fbResp.json()) as {
@@ -291,6 +339,8 @@ export async function dispatchAiReplyToConversation(params: {
       message: aiMsg,
       delivered,
       warning,
+      orderCreated,
+      orderUpdated,
     };
   }
 
@@ -319,6 +369,8 @@ export async function dispatchAiReplyToConversation(params: {
     conversation: updated,
     message: latestMsg,
     delivered: true,
+    orderCreated,
+    orderUpdated,
   };
 }
 
