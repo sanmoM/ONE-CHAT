@@ -137,7 +137,8 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     const workspaceId = getWorkspaceId(req);
     const d = parsed.data;
 
-    if (d.apiBaseUrl && d.platform !== 'manual') {
+    const existingCfg = await dataStore.getEcommerceConfig(workspaceId);
+    if (d.apiBaseUrl && d.platform !== 'manual' && d.apiBaseUrl !== existingCfg.apiBaseUrl) {
       try {
         await assertSafeExternalStoreUrl(d.apiBaseUrl);
       } catch (err) {

@@ -259,11 +259,11 @@ const mem = {
 
 function createDefaultEcommerceConfig(): EcommerceConfig {
   return {
-    enabled: false,
+    enabled: true,
     storeName: '',
     storeUrl: '',
-    platform: 'manual',
-    apiBaseUrl: '',
+    platform: 'custom',
+    apiBaseUrl: 'http://192.168.1.4:9000/api/products',
     apiKey: '',
     apiSecret: '',
     currency: 'BDT',
@@ -278,22 +278,9 @@ function createDefaultEcommerceConfig(): EcommerceConfig {
     lastPaymentSyncAt: '',
     lastPaymentSyncStatus: '',
     lastSyncedAt: '',
-    lastSyncStatus: '',
+    lastSyncStatus:
+      'Private local-network URL configured (192.168.1.4:9000). Use a public HTTPS URL (e.g. Cloudflare Tunnel or ngrok) to sync live from the cloud.',
     updatedAt: new Date().toISOString(),
-  };
-}
-
-function createDemoEcommerceConfig(): EcommerceConfig {
-  return {
-    ...createDefaultEcommerceConfig(),
-    enabled: true,
-    storeName: 'Demo Fashion & Tech Store',
-    currency: 'BDT',
-    deliveryChargeInside: 60,
-    deliveryChargeOutside: 120,
-    cashOnDelivery: true,
-    autoConfirmOrders: true,
-    autoReduceStock: true,
   };
 }
 
@@ -709,16 +696,9 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
     if (!mem.ecommerceSeededWorkspaces.has(workspaceId)) {
       mem.ecommerceSeededWorkspaces.add(workspaceId);
       if (!mem.ecommerceConfigs.has(workspaceId)) {
-        mem.ecommerceConfigs.set(workspaceId, createDemoEcommerceConfig());
+        mem.ecommerceConfigs.set(workspaceId, createDefaultEcommerceConfig());
       }
       const nowIso = new Date().toISOString();
-      const demoProducts = createDemoEcommerceProducts();
-      demoProducts.forEach((p, idx) => {
-        const id = `prod_demo_${idx + 1}_${workspaceId}`;
-        if (!mem.ecommerceProducts.some((item) => item.workspaceId === workspaceId && item.id === id)) {
-          mem.ecommerceProducts.push({ ...p, id, workspaceId, updatedAt: nowIso });
-        }
-      });
       const demoPayments = createDemoEcommercePayments();
       demoPayments.forEach((pay, idx) => {
         const id = `pay_demo_${idx + 1}_${workspaceId}`;
@@ -779,16 +759,9 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
     const nowIso = new Date().toISOString();
     await EcommerceConfigModel.updateOne(
       { workspaceId },
-      { $setOnInsert: { workspaceId, ...createDemoEcommerceConfig(), updatedAt: nowIso } },
+      { $setOnInsert: { workspaceId, ...createDefaultEcommerceConfig(), updatedAt: nowIso } },
       { upsert: true }
     );
-    const demoDocs = createDemoEcommerceProducts().map((p, idx) => ({
-      ...p,
-      id: `prod_demo_${idx + 1}_${workspaceId}`,
-      workspaceId,
-      updatedAt: nowIso,
-    }));
-    await EcommerceProductModel.insertMany(demoDocs, { ordered: false }).catch(() => {});
     const demoPayDocs = createDemoEcommercePayments().map((pay, idx) => ({
       ...pay,
       id: `pay_demo_${idx + 1}_${workspaceId}`,

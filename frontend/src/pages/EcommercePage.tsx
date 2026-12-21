@@ -106,6 +106,28 @@ function isSafeHttpUrl(url?: string): boolean {
   }
 }
 
+function isPrivateLanUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url.trim()).hostname.toLowerCase();
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+    const parts = host.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false;
+    }
+    const [a, b] = parts;
+    return (
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function splitCommaList(value: string): string[] {
   return Array.from(
     new Set(
@@ -1393,6 +1415,11 @@ export function EcommercePage() {
                       : 'https://yourstore.com/api/products'
                   }
                 />
+                {isPrivateLanUrl(apiBaseUrl) && (
+                  <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">
+                    This is a private local-network URL. Cloud sync cannot reach private IPs directly—replace it with a public HTTPS URL (e.g. Cloudflare Tunnel or ngrok) to sync products online.
+                  </p>
+                )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
