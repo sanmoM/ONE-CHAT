@@ -28,7 +28,6 @@ import {
   User,
   Users,
   UserSquare2,
-  Workflow,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -66,7 +65,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'inbox', label: 'Unified Inbox', icon: Inbox, group: 'Workspace' },
   { id: 'channels', label: 'Channels', icon: Radio, group: 'Workspace' },
   { id: 'contacts', label: 'CRM Contacts', icon: UserSquare2, group: 'Operations' },
-  { id: 'automation', label: 'Automation', icon: Workflow, group: 'Operations' },
   { id: 'ai-assistant', label: 'AI Assistant', icon: Bot, group: 'Operations' },
   { id: 'ecommerce', label: 'Ecommerce', icon: ShoppingBag, group: 'Operations' },
   { id: 'analytics', label: 'Analytics', icon: BarChart3, group: 'Operations' },

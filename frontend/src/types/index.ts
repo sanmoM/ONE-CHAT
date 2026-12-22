@@ -24,7 +24,6 @@ export type NavSection =
   | 'inbox'
   | 'channels'
   | 'contacts'
-  | 'automation'
   | 'analytics'
   | 'ai-assistant'
   | 'ecommerce'

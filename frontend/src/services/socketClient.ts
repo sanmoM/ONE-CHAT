@@ -9,7 +9,6 @@ export interface ServerToClientEvents {
   'message:created': (payload: { conversationId: string; messageId: string }) => void;
   'conversation:updated': (payload: { conversationId: string }) => void;
   'agent:availability': (payload: { agentId: string; availability: string }) => void;
-  'workflow:executed': (payload: { workflowId: string }) => void;
   'messenger:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'telegram:webhook': (payload: { kind: string; ok: boolean; timestamp: string }) => void;
   'ai:updated': (payload: { enabled?: boolean; autoReplyEnabled?: boolean; kind?: string }) => void;
@@ -120,11 +119,6 @@ export function connectWorkspaceSocket(
     queryClient.invalidateQueries({ queryKey: queryKeys.agents });
   };
 
-  const handleWorkflowExecuted = () => {
-    queryClient.invalidateQueries({ queryKey: queryKeys.executions });
-    queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
-  };
-
   const handleNotification = (payload: {
     id: string;
     title: string;
@@ -166,7 +160,6 @@ export function connectWorkspaceSocket(
   socket.on('billing:updated', handleBillingUpdated);
   socket.on('ngrok:status', handleNgrokStatus);
   socket.on('agent:availability', handleAgentAvailability);
-  socket.on('workflow:executed', handleWorkflowExecuted);
   socket.on('notification:new', handleNotification);
 
   if (socket.connected) {
@@ -184,7 +177,6 @@ export function connectWorkspaceSocket(
     socket.off('billing:updated', handleBillingUpdated);
     socket.off('ngrok:status', handleNgrokStatus);
     socket.off('agent:availability', handleAgentAvailability);
-    socket.off('workflow:executed', handleWorkflowExecuted);
     socket.off('notification:new', handleNotification);
   };
 }

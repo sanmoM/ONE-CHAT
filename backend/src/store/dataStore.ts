@@ -961,6 +961,56 @@ export const dataStore = {
     return true;
   },
 
+  async savePasswordResetToken(email: string, tokenHash: string, expiresAt: Date): Promise<void> {
+    const cleanEmail = email.trim().toLowerCase();
+    if (isMongoConnected()) {
+      await PasswordResetOtpModel.updateOne(
+        { email: cleanEmail },
+        { $set: { email: cleanEmail, otpHash: tokenHash, verified: false, expiresAt } },
+        { upsert: true }
+      );
+      return;
+    }
+    mem.otps.set(cleanEmail, { email: cleanEmail, otpHash: tokenHash, verified: false, expiresAt });
+  },
+
+  async findValidPasswordResetToken(tokenHash: string): Promise<{ email: string } | null> {
+    const now = new Date();
+    if (isMongoConnected()) {
+      const rec = await PasswordResetOtpModel.findOne({
+        otpHash: tokenHash,
+        expiresAt: { $gt: now },
+      }).lean<Record<string, any>>();
+      if (!rec?.email) return null;
+      return { email: String(rec.email).toLowerCase() };
+    }
+    for (const rec of mem.otps.values()) {
+      if (rec.otpHash === tokenHash && rec.expiresAt > now) {
+        return { email: rec.email };
+      }
+    }
+    return null;
+  },
+
+  async consumePasswordResetToken(tokenHash: string): Promise<{ email: string } | null> {
+    const now = new Date();
+    if (isMongoConnected()) {
+      const rec = await PasswordResetOtpModel.findOneAndDelete({
+        otpHash: tokenHash,
+        expiresAt: { $gt: now },
+      }).lean<Record<string, any>>();
+      if (!rec?.email) return null;
+      return { email: String(rec.email).toLowerCase() };
+    }
+    for (const [key, rec] of mem.otps.entries()) {
+      if (rec.otpHash === tokenHash && rec.expiresAt > now) {
+        mem.otps.delete(key);
+        return { email: rec.email };
+      }
+    }
+    return null;
+  },
+
   // ---------------- WORKSPACES & DASHBOARD ----------------
   async listWorkspaces(): Promise<Workspace[]> {
     if (isMongoConnected()) {
@@ -1692,11 +1742,10 @@ export const dataStore = {
             'channels:configure',
             'team:invite',
             'billing:manage',
-            'automation:edit',
             'analytics:export',
           ]
         : payload.role === 'Manager' || payload.role === 'Supervisor'
-        ? ['inbox:manage', 'channels:configure', 'automation:edit']
+        ? ['inbox:manage', 'channels:configure']
         : payload.role === 'Analyst'
         ? ['analytics:export']
         : ['inbox:manage'];

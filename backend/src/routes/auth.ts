@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { Request, Router } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
+import { isAllowedOrigin, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
+import { isEmailDeliveryConfigured, sendPasswordResetEmail } from '../services/emailService';
 import { dataStore } from '../store/dataStore';
 import {
   hashPassword,
@@ -12,6 +13,7 @@ import {
 } from '../utils/crypto';
 
 const router = Router();
+const RESET_TOKEN_TTL_MINUTES = 30;
 
 const setupSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
@@ -48,9 +50,47 @@ const verifyOtpSchema = z.object({
 });
 
 const resetPasswordSchema = z.object({
-  email: z.string().trim().email().max(180),
-  password: z.string().min(8).max(128),
+  token: z.string().trim().min(20, 'Invalid or expired reset link.').max(200),
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
 });
+
+function maskEmailAddress(email: string): string {
+  const [local = '', domain = ''] = email.split('@');
+  if (!domain) return '***';
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+}
+
+function resolveSafeAppBaseUrl(req: Request): string {
+  const envUrl = process.env.APP_PUBLIC_URL?.trim();
+  if (envUrl) {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall back to validated request origin
+    }
+  }
+  const origin = req.header('origin');
+  const host = req.header('x-forwarded-host') || req.header('host');
+  if (origin && isAllowedOrigin(origin, host)) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if (host && /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(host)) {
+    const proto = req.header('x-forwarded-proto')?.split(',')[0].trim() === 'https' ? 'https' : 'http';
+    return `${proto}://${host}`;
+  }
+  return 'http://localhost:3000';
+}
 
 const profileUpdateSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
@@ -325,21 +365,59 @@ router.post('/forgot-password', requireSameOriginOrHeader, async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ message: 'Enter a valid email address.' });
   }
-  const user = await dataStore.findUserByEmail(parsed.data.email);
+  const requestedEmail = parsed.data.email.toLowerCase();
+  const user = await dataStore.findUserByEmail(requestedEmail);
+  const emailConfigured = isEmailDeliveryConfigured();
+  let previewResetUrl: string | undefined;
+
   if (user) {
-    const code = crypto.randomInt(100000, 999999).toString();
-    await dataStore.savePasswordResetOtp(
-      user.email,
-      sha256Hex(code),
-      new Date(Date.now() + 10 * 60 * 1000)
-    );
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[Auth] Password reset OTP issued for ${user.email}: ${code}`);
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MINUTES * 60 * 1000);
+    await dataStore.savePasswordResetToken(user.email, sha256Hex(rawToken), expiresAt);
+
+    const baseUrl = resolveSafeAppBaseUrl(req);
+    const resetUrl = `${baseUrl}/?reset_token=${encodeURIComponent(rawToken)}`;
+
+    if (emailConfigured) {
+      const mailResult = await sendPasswordResetEmail({
+        to: user.email,
+        name: user.name,
+        resetUrl,
+        expiresMinutes: RESET_TOKEN_TTL_MINUTES,
+      });
+      if (!mailResult.delivered) {
+        console.error('[Auth] Failed to deliver password reset email:', mailResult.error);
+      }
+    } else if (process.env.NODE_ENV !== 'production') {
+      previewResetUrl = resetUrl;
+      console.log(`[Auth] Password reset link generated for ${user.email} (email provider not configured).`);
     }
   }
+
   return res.json({
     ok: true,
-    message: `If an account exists for ${parsed.data.email}, a 6-digit verification code has been issued.`,
+    delivery: emailConfigured ? 'email' : 'preview',
+    message: emailConfigured
+      ? `If an account exists for ${requestedEmail}, a password reset link has been sent to your email. Please check your inbox and spam folder.`
+      : `Email delivery is not configured on this server yet. Set SMTP or RESEND_API_KEY to email reset links automatically.`,
+    ...(previewResetUrl ? { previewResetUrl } : {}),
+  });
+});
+
+router.get('/reset-password/validate', async (req, res) => {
+  const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  if (!rawToken || rawToken.length < 20 || rawToken.length > 200) {
+    return res.status(400).json({ valid: false, message: 'This password reset link is invalid.' });
+  }
+  const found = await dataStore.findValidPasswordResetToken(sha256Hex(rawToken));
+  if (!found) {
+    return res
+      .status(400)
+      .json({ valid: false, message: 'This password reset link is invalid or has expired.' });
+  }
+  return res.json({
+    valid: true,
+    emailMasked: maskEmailAddress(found.email),
   });
 });
 
@@ -363,11 +441,13 @@ router.post('/reset-password', requireSameOriginOrHeader, async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid password reset input' });
   }
-  const consumed = await dataStore.consumeVerifiedOtp(parsed.data.email);
+  const consumed = await dataStore.consumePasswordResetToken(sha256Hex(parsed.data.token));
   if (!consumed) {
-    return res.status(400).json({ message: 'Verification session expired. Request a new code.' });
+    return res.status(400).json({
+      message: 'This password reset link is invalid or has expired. Please request a new reset link.',
+    });
   }
-  const user = await dataStore.findUserByEmail(parsed.data.email);
+  const user = await dataStore.findUserByEmail(consumed.email);
   if (!user) {
     return res.status(404).json({ message: 'Account not found.' });
   }

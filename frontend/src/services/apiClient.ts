@@ -11,8 +11,6 @@ import {
   AiUserProfile,
   ApiKeyRecord,
   AuditLogEntry,
-  AutomationExecution,
-  AutomationWorkflow,
   BillingInvoice,
   ChannelAccount,
   ChannelType,
@@ -166,12 +164,24 @@ export const authApi = {
     token: string;
     user?: { id: string; name: string; email: string; role?: string; workspaceId?: string };
   }> => httpClient.post('/auth/2fa/verify', { code, challengeToken }).then((r) => r.data),
-  forgotPassword: (email: string): Promise<{ ok: boolean; message: string }> =>
-    httpClient.post('/auth/forgot-password', { email }).then((r) => r.data),
+  forgotPassword: (
+    email: string
+  ): Promise<{
+    ok: boolean;
+    delivery: 'email' | 'preview';
+    message: string;
+    previewResetUrl?: string;
+  }> => httpClient.post('/auth/forgot-password', { email }).then((r) => r.data),
+  validateResetToken: (
+    token: string
+  ): Promise<{ valid: boolean; emailMasked?: string; message?: string }> =>
+    httpClient
+      .get('/auth/reset-password/validate', { params: { token } })
+      .then((r) => r.data),
   verifyOtp: (email: string, code: string): Promise<{ ok: boolean }> =>
     httpClient.post('/auth/verify-otp', { email, code }).then((r) => r.data),
   resetPassword: (payload: {
-    email: string;
+    token: string;
     password: string;
   }): Promise<{
     token: string;
@@ -763,19 +773,6 @@ export const aiApi = {
     httpClient
       .delete(`/ai/brain/users/${encodeURIComponent(contactId)}`)
       .then(() => undefined),
-};
-
-export const automationApi = {
-  listWorkflows: () =>
-    httpClient.get<AutomationWorkflow[]>('/automations/workflows').then((r) => r.data),
-  saveWorkflow: (workflow: AutomationWorkflow) =>
-    httpClient
-      .put<AutomationWorkflow>(`/automations/workflows/${workflow.id}`, workflow)
-      .then((r) => r.data),
-  listExecutions: () =>
-    httpClient.get<AutomationExecution[]>('/automations/executions').then((r) => r.data),
-  logExecution: (entry: Omit<AutomationExecution, 'id' | 'executedAt'>) =>
-    httpClient.post<AutomationExecution>('/automations/executions', entry).then((r) => r.data),
 };
 
 export const billingApi = {

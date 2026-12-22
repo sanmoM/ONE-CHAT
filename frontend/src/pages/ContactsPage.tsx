@@ -579,7 +579,7 @@ export function ContactsPage() {
             {drawerTab === 'fields' && (
               <div className="space-y-4">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Structured CRM attributes synced across automation conditions and agent views.
+                  Structured CRM attributes synced across agent views and AI context.
                 </p>
                 <div className="space-y-2.5">
                   {activeContact.customFields.length === 0 ? (

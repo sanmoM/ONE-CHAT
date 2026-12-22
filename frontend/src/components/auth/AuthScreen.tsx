@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  ExternalLink,
+  Loader2,
   Lock,
   Mail,
   MessageSquareText,
@@ -58,7 +60,12 @@ const resetSchema = z
     path: ['confirmPassword'],
   });
 
-export function AuthScreen() {
+interface AuthScreenProps {
+  initialResetToken?: string | null;
+  onResetTokenConsumed?: () => void;
+}
+
+export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScreenProps = {}) {
   const {
     authMode,
     setAuthMode,
@@ -80,6 +87,64 @@ export function AuthScreen() {
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
   const [pendingEmail, setPendingEmail] = useState('');
+  const [resetToken, setResetToken] = useState<string>(initialResetToken || '');
+  const [resetTokenStatus, setResetTokenStatus] = useState<
+    'idle' | 'checking' | 'valid' | 'invalid'
+  >(initialResetToken ? 'checking' : 'idle');
+  const [resetEmailMasked, setResetEmailMasked] = useState('');
+  const [resetTokenError, setResetTokenError] = useState('');
+  const [resetLinkSent, setResetLinkSent] = useState(false);
+  const [previewResetUrl, setPreviewResetUrl] = useState('');
+
+  const switchMode = (nextMode: typeof authMode) => {
+    setBannerError('');
+    setBannerSuccess('');
+    if (nextMode !== 'forgot-password') {
+      setResetLinkSent(false);
+      setPreviewResetUrl('');
+    }
+    if (nextMode !== 'reset-password' && initialResetToken) {
+      setResetToken('');
+      setResetTokenStatus('idle');
+      setResetEmailMasked('');
+      setResetTokenError('');
+      onResetTokenConsumed?.();
+    }
+    setAuthMode(nextMode);
+  };
+
+  useEffect(() => {
+    if (!initialResetToken) return;
+    let mounted = true;
+    setResetToken(initialResetToken);
+    setResetTokenStatus('checking');
+    setResetTokenError('');
+    setBannerError('');
+    setBannerSuccess('');
+    setAuthMode('reset-password');
+    authApi
+      .validateResetToken(initialResetToken)
+      .then((res) => {
+        if (!mounted) return;
+        if (res.valid) {
+          setResetEmailMasked(res.emailMasked || '');
+          setResetTokenStatus('valid');
+        } else {
+          setResetTokenStatus('invalid');
+          setResetTokenError(res.message || 'This reset link is invalid or has expired.');
+        }
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        setResetTokenStatus('invalid');
+        setResetTokenError(
+          err instanceof Error ? err.message : 'This reset link is invalid or has expired.'
+        );
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [initialResetToken, setAuthMode]);
 
   useEffect(() => {
     let mounted = true;
@@ -128,11 +193,6 @@ export function AuthScreen() {
   const forgotForm = useForm<z.infer<typeof forgotSchema>>({
     resolver: zodResolver(forgotSchema),
     defaultValues: { email: pendingEmail },
-  });
-
-  const otpForm = useForm<z.infer<typeof otpSchema>>({
-    resolver: zodResolver(otpSchema),
-    defaultValues: { code: '' },
   });
 
   const twoFactorForm = useForm<z.infer<typeof otpSchema>>({
@@ -251,7 +311,7 @@ export function AuthScreen() {
         });
       } else {
         setPendingEmail(values.email);
-        setAuthMode('verify-otp');
+        setAuthMode('login');
         setBannerSuccess(res.message);
       }
     } catch (err) {
@@ -261,50 +321,93 @@ export function AuthScreen() {
     }
   });
 
-  const handleForgot = forgotForm.handleSubmit(async (values) => {
+  const sendResetLink = async (email: string) => {
     setBannerError('');
     setBannerSuccess('');
+    setPreviewResetUrl('');
     setSubmitting(true);
     try {
-      const res = await authApi.forgotPassword(values.email);
-      setPendingEmail(values.email);
-      setAuthMode('verify-otp');
+      const res = await authApi.forgotPassword(email);
+      setPendingEmail(email);
+      setResetLinkSent(true);
       setBannerSuccess(res.message);
+      if (res.previewResetUrl) {
+        setPreviewResetUrl(res.previewResetUrl);
+      }
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Failed to send verification code.');
+      setBannerError(err instanceof Error ? err.message : 'Failed to send password reset link.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleForgot = forgotForm.handleSubmit(async (values) => {
+    await sendResetLink(values.email);
   });
 
-  const handleOtp = otpForm.handleSubmit(async (values) => {
-    setBannerError('');
-    setSubmitting(true);
+  const handleOpenPreviewResetLink = () => {
+    if (!previewResetUrl) return;
     try {
-      await authApi.verifyOtp(pendingEmail, values.code);
+      const parsed = new URL(previewResetUrl, window.location.origin);
+      const token = parsed.searchParams.get('reset_token');
+      if (!token) {
+        setBannerError('Preview reset link did not include a valid reset token.');
+        return;
+      }
+      setBannerError('');
+      setBannerSuccess('');
+      setResetLinkSent(false);
+      setPreviewResetUrl('');
+      setResetToken(token);
+      setResetTokenStatus('checking');
+      setResetTokenError('');
       setAuthMode('reset-password');
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Invalid or expired code.');
-    } finally {
-      setSubmitting(false);
+      authApi
+        .validateResetToken(token)
+        .then((res) => {
+          if (res.valid) {
+            setResetEmailMasked(res.emailMasked || '');
+            setResetTokenStatus('valid');
+          } else {
+            setResetTokenStatus('invalid');
+            setResetTokenError(res.message || 'This reset link is invalid or has expired.');
+          }
+        })
+        .catch((err) => {
+          setResetTokenStatus('invalid');
+          setResetTokenError(
+            err instanceof Error ? err.message : 'This reset link is invalid or has expired.'
+          );
+        });
+    } catch {
+      setBannerError('Unable to parse preview reset link.');
     }
-  });
+  };
 
   const handleReset = resetForm.handleSubmit(async (values) => {
+    if (!resetToken) {
+      setBannerError('Missing password reset token. Please request a new reset link.');
+      return;
+    }
     setBannerError('');
     setSubmitting(true);
     try {
       const res = await authApi.resetPassword({
-        email: pendingEmail,
+        token: resetToken,
         password: values.password,
       });
+      setResetToken('');
+      setResetTokenStatus('idle');
+      setResetEmailMasked('');
+      resetForm.reset();
+      onResetTokenConsumed?.();
       if (res.user.workspaceId) {
         setActiveWorkspaceId(res.user.workspaceId);
       }
       signInDemo(res.user.email, res.user.name, res.token, res.user.id);
       pushToast({
         title: 'Password updated',
-        description: 'Your account is verified and signed in.',
+        description: 'Your password has been reset and you are signed in.',
         variant: 'success',
       });
     } catch (err) {
@@ -456,7 +559,7 @@ export function AuthScreen() {
                   </label>
                   <button
                     type="button"
-                    onClick={() => setAuthMode('forgot-password')}
+                    onClick={() => switchMode('forgot-password')}
                     className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
                   >
                     Forgot password?
@@ -500,7 +603,7 @@ export function AuthScreen() {
                 New to RelayDesk?{' '}
                 <button
                   type="button"
-                  onClick={() => setAuthMode('register')}
+                  onClick={() => switchMode('register')}
                   className="font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
                 >
                   Create workspace account
@@ -514,7 +617,7 @@ export function AuthScreen() {
           <>
             <button
               type="button"
-              onClick={() => setAuthMode('login')}
+              onClick={() => switchMode('login')}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 mb-4 cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
@@ -552,7 +655,7 @@ export function AuthScreen() {
           <>
             <button
               type="button"
-              onClick={() => setAuthMode('login')}
+              onClick={() => switchMode('login')}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 mb-4 cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
@@ -629,137 +732,195 @@ export function AuthScreen() {
           <>
             <button
               type="button"
-              onClick={() => setAuthMode('login')}
+              onClick={() => switchMode('login')}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 mb-4 cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
             </button>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              Reset your password
+              Forgot your password?
             </h1>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              We will issue a 6-digit verification code for your account.
+              Enter your account email and we will send you a password reset link.
             </p>
-            <form onSubmit={handleForgot} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Account Email
-                </label>
-                <Input type="email" {...forgotForm.register('email')} />
-                {forgotForm.formState.errors.email && (
-                  <p className="mt-1 text-xs text-red-600">{forgotForm.formState.errors.email.message}</p>
+            {!resetLinkSent ? (
+              <form onSubmit={handleForgot} className="mt-5 space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    Account Email
+                  </label>
+                  <div className="relative">
+                    <Mail className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                    <Input
+                      className="pl-9"
+                      type="email"
+                      placeholder="you@company.com"
+                      {...forgotForm.register('email')}
+                    />
+                  </div>
+                  {forgotForm.formState.errors.email && (
+                    <p className="mt-1 text-xs text-red-600">
+                      {forgotForm.formState.errors.email.message}
+                    </p>
+                  )}
+                </div>
+                <Button type="submit" className="w-full" disabled={submitting}>
+                  {submitting ? 'Sending Reset Link...' : 'Send Reset Password Link'}
+                </Button>
+              </form>
+            ) : (
+              <div className="mt-5 space-y-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+                  Requested for{' '}
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {pendingEmail}
+                  </span>
+                  . Reset links are single-use and expire after 30 minutes.
+                </div>
+                {previewResetUrl && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full border-blue-200 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-950/40"
+                    onClick={handleOpenPreviewResetLink}
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    <span>Open Reset Link (Preview Mode)</span>
+                  </Button>
                 )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={submitting}
+                  onClick={() => sendResetLink(pendingEmail)}
+                >
+                  {submitting ? 'Resending...' : 'Resend Reset Password Link'}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetLinkSent(false);
+                    setPreviewResetUrl('');
+                    setBannerSuccess('');
+                    setBannerError('');
+                  }}
+                  className="w-full text-center text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  Use a different email address
+                </button>
               </div>
-              <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? 'Sending...' : 'Send Verification Code'}
-              </Button>
-            </form>
-          </>
-        )}
-
-        {authMode === 'verify-otp' && (
-          <>
-            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              Verify your email
-            </h1>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Enter the 6-digit code sent to{' '}
-              <span className="font-medium text-slate-900 dark:text-slate-200">{pendingEmail}</span>.
-            </p>
-            <form onSubmit={handleOtp} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  6-Digit Code
-                </label>
-                <Input
-                  className="font-mono tracking-[0.35em] text-center text-base tabular-nums"
-                  maxLength={6}
-                  placeholder="000000"
-                  {...otpForm.register('code')}
-                />
-                {otpForm.formState.errors.code && (
-                  <p className="mt-1 text-xs text-red-600">{otpForm.formState.errors.code.message}</p>
-                )}
-              </div>
-              <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? 'Verifying...' : 'Verify Code'}
-              </Button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await authApi.forgotPassword(pendingEmail);
-                  pushToast({ title: 'New code issued', description: `Refreshed OTP for ${pendingEmail}` });
-                }}
-                className="w-full text-center text-xs text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
-              >
-                Resend verification code
-              </button>
-            </form>
+            )}
           </>
         )}
 
         {authMode === 'reset-password' && (
           <>
-            <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 mb-3">
-              <CheckCircle2 className="h-4 w-4" />
-              <span className="text-xs font-medium">Email verified</span>
-            </div>
-            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              Choose a new password
-            </h1>
-            <form onSubmit={handleReset} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  New Password
-                </label>
-                <div className="relative">
-                  <Input
-                    type={showPass ? 'text' : 'password'}
-                    className="pr-10"
-                    {...resetForm.register('password')}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPass(!showPass)}
-                    aria-label="Toggle new password visibility"
-                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                {resetForm.formState.errors.password && (
-                  <p className="mt-1 text-xs text-red-600">{resetForm.formState.errors.password.message}</p>
-                )}
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 mb-4 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
+            </button>
+            {resetTokenStatus === 'checking' && (
+              <div className="py-8 flex flex-col items-center gap-2 text-slate-500 dark:text-slate-400">
+                <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+                <p className="text-sm">Validating your password reset link...</p>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Confirm Password
-                </label>
-                <div className="relative">
-                  <Input
-                    type={showConfirmPass ? 'text' : 'password'}
-                    className="pr-10"
-                    {...resetForm.register('confirmPassword')}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPass(!showConfirmPass)}
-                    aria-label="Toggle confirm password visibility"
-                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    {showConfirmPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
+            )}
+            {resetTokenStatus === 'invalid' && (
+              <div className="space-y-4">
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>
+                    {resetTokenError || 'This password reset link is invalid or has expired.'}
+                  </span>
                 </div>
-                {resetForm.formState.errors.confirmPassword && (
-                  <p className="mt-1 text-xs text-red-600">
-                    {resetForm.formState.errors.confirmPassword.message}
-                  </p>
-                )}
+                <Button
+                  type="button"
+                  className="w-full"
+                  onClick={() => switchMode('forgot-password')}
+                >
+                  Request a New Reset Link
+                </Button>
               </div>
-              <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? 'Saving...' : 'Save Password & Enter Workspace'}
-              </Button>
-            </form>
+            )}
+            {resetTokenStatus !== 'checking' && resetTokenStatus !== 'invalid' && (
+              <>
+                <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 mb-3">
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span className="text-xs font-medium">
+                    Reset link verified
+                    {resetEmailMasked ? ` for ${resetEmailMasked}` : ''}
+                  </span>
+                </div>
+                <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                  Choose a new password
+                </h1>
+                <form onSubmit={handleReset} className="mt-5 space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <Input
+                        type={showPass ? 'text' : 'password'}
+                        className="pr-10"
+                        placeholder="Min. 8 characters"
+                        {...resetForm.register('password')}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPass(!showPass)}
+                        aria-label="Toggle new password visibility"
+                        className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {resetForm.formState.errors.password && (
+                      <p className="mt-1 text-xs text-red-600">
+                        {resetForm.formState.errors.password.message}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Confirm Password
+                    </label>
+                    <div className="relative">
+                      <Input
+                        type={showConfirmPass ? 'text' : 'password'}
+                        className="pr-10"
+                        placeholder="Re-enter your new password"
+                        {...resetForm.register('confirmPassword')}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPass(!showConfirmPass)}
+                        aria-label="Toggle confirm password visibility"
+                        className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showConfirmPass ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                    {resetForm.formState.errors.confirmPassword && (
+                      <p className="mt-1 text-xs text-red-600">
+                        {resetForm.formState.errors.confirmPassword.message}
+                      </p>
+                    )}
+                  </div>
+                  <Button type="submit" className="w-full" disabled={submitting || !resetToken}>
+                    {submitting ? 'Saving...' : 'Save Password & Enter Workspace'}
+                  </Button>
+                </form>
+              </>
+            )}
           </>
         )}
       </div>

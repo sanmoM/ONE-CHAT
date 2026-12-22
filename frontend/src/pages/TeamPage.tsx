@@ -39,7 +39,6 @@ const PERMISSION_CATALOG: Array<{ id: string; label: string; description: string
   { id: 'inbox:manage', label: 'Manage Unified Inbox', description: 'Reply, resolve, assign, and tag customer threads' },
   { id: 'channels:configure', label: 'Configure Channels', description: 'Connect OAuth accounts, webhooks, and live chat widget' },
   { id: 'team:invite', label: 'Invite & Manage Agents', description: 'Add seats, adjust workload limits, and organize teams' },
-  { id: 'automation:edit', label: 'Edit Automation Rules', description: 'Build triggers, conditions, and workflow actions' },
   { id: 'analytics:export', label: 'Analytics & Reports', description: 'View performance KPIs and export CSV reports' },
   { id: 'billing:manage', label: 'Subscription & Billing', description: 'Change plans, payment methods, and view invoices' },
 ];
@@ -57,7 +56,7 @@ const ROLE_MATRIX: Array<{
     access: { 'Workspace Owner': true, Admin: true, Manager: true, Supervisor: true, Agent: false, Analyst: false },
   },
   {
-    capability: 'Configure channels, AI copilot & automation flows',
+    capability: 'Configure channels & AI copilot',
     access: { 'Workspace Owner': true, Admin: true, Manager: true, Supervisor: false, Agent: false, Analyst: false },
   },
   {

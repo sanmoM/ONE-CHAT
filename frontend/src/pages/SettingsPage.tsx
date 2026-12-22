@@ -43,7 +43,6 @@ const WEBHOOK_EVENTS = [
   'message.received',
   'conversation.assigned',
   'conversation.resolved',
-  'workflow.executed',
 ];
 
 export function SettingsPage() {

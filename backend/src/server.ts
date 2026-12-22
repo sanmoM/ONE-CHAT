@@ -9,7 +9,6 @@ import { connectMongoDB, getMongoStatus } from './db';
 import { isAllowedOrigin, verifyBearerSession } from './middleware/auth';
 import { createAiRouter } from './routes/ai';
 import authRouter from './routes/auth';
-import { createAutomationsRouter } from './routes/automations';
 import { createBillingRouter } from './routes/billing';
 import channelsRouter from './routes/channels';
 import contactsRouter from './routes/contacts';
@@ -127,7 +126,6 @@ async function startServer() {
   app.use('/api/v1', createTeamRouter(io));
   app.use('/api/v1/ai', createAiRouter(io));
   app.use('/api/v1/ecommerce', createEcommerceRouter(io));
-  app.use('/api/v1/automations', createAutomationsRouter(io));
   app.use('/api/v1/billing', createBillingRouter(io));
   app.use('/api/v1/settings', settingsRouter);
   app.use('/api/v1/ngrok', createNgrokRouter(io, PORT));

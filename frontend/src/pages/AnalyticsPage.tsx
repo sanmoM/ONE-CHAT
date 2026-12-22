@@ -21,8 +21,6 @@ import {
   useConversationsQuery,
   useDashboardQuery,
   useTeamsQuery,
-  useWorkflowExecutionsQuery,
-  useWorkflowsQuery,
 } from '@/hooks/useQueries';
 import { getChannelEntitlements } from '@/lib/plans';
 import { useAppStore } from '@/store/useAppStore';
@@ -35,7 +33,7 @@ import { SegmentedControl, UnderlineTabs } from '@/components/ui/tabs';
 import { ChannelIcon } from '@/components/shared/ChannelMark';
 import { downloadCsv } from '@/lib/utils';
 
-type ReportTab = 'overview' | 'team-agent' | 'channels-sla' | 'ai-automation';
+type ReportTab = 'overview' | 'team-agent' | 'channels-sla' | 'ai-performance';
 
 export function AnalyticsPage() {
   const { data: metrics, isLoading, isError, error, refetch } = useDashboardQuery();
@@ -47,8 +45,6 @@ export function AnalyticsPage() {
   );
   const { data: conversations = [] } = useConversationsQuery();
   const { data: aiBundle } = useAiBundleQuery();
-  const { data: workflows = [] } = useWorkflowsQuery();
-  const { data: executions = [] } = useWorkflowExecutionsQuery();
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [period, setPeriod] = useState<'7d' | '30d' | '90d'>('30d');
@@ -153,15 +149,14 @@ export function AnalyticsPage() {
           AutoAssignTeam: ch.autoAssignTeam ?? 'Unassigned',
         }))
       );
-    } else if (reportTab === 'ai-automation') {
+    } else if (reportTab === 'ai-performance') {
       downloadCsv(
-        `relaydesk-ai-automation-report-${period}.csv`,
-        workflows.map((wf) => ({
-          Workflow: wf.name,
-          Enabled: wf.enabled ? 'Active' : 'Paused',
-          ChannelScope: wf.channelScope,
-          Executions: wf.executionsCount,
-          StepsCount: wf.steps.length,
+        `relaydesk-ai-performance-report-${period}.csv`,
+        (aiBundle?.usage.dailyCredits ?? []).map((row) => ({
+          Date: row.date,
+          CreditsUsed: row.credits,
+          AutoReplies: row.autoReplies,
+          Period: period.toUpperCase(),
         }))
       );
     } else {
@@ -315,13 +310,6 @@ export function AnalyticsPage() {
     },
   ];
 
-  const totalWorkflowRuns = workflows.reduce((sum, w) => sum + w.executionsCount, 0);
-  const activeWorkflowsCount = workflows.filter((w) => w.enabled).length;
-  const executionSuccessRate =
-    executions.length > 0
-      ? ((executions.filter((e) => e.status === 'Executed').length / executions.length) * 100).toFixed(1)
-      : '0.0';
-
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -330,7 +318,7 @@ export function AnalyticsPage() {
             Analytics & Reports
           </h2>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Overview, conversation volume, team & agent SLA scorecards, AI efficiency, and automation throughput.
+            Overview, conversation volume, team & agent SLA scorecards, and AI efficiency metrics.
           </p>
         </div>
         <div className="flex items-center gap-2.5">
@@ -357,7 +345,7 @@ export function AnalyticsPage() {
           { id: 'overview', label: 'Overview & Conversations' },
           { id: 'team-agent', label: 'Team & Agent Performance' },
           { id: 'channels-sla', label: 'Channels & Response Time' },
-          { id: 'ai-automation', label: 'AI & Automation Performance' },
+          { id: 'ai-performance', label: 'AI Performance' },
         ]}
       />
 
@@ -546,9 +534,9 @@ export function AnalyticsPage() {
         </div>
       )}
 
-      {reportTab === 'ai-automation' && (
+      {reportTab === 'ai-performance' && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 AI Drafts & Auto-Replies
@@ -573,91 +561,43 @@ export function AnalyticsPage() {
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Automation Total Runs
+                Auto-Resolved Threads
               </p>
               <p className="mt-1.5 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                {totalWorkflowRuns.toLocaleString()}
+                {(aiBundle?.usage.autoResolvedCount ?? 0).toLocaleString()}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                {activeWorkflowsCount} of {workflows.length} rules active
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Execution Success Rate
-              </p>
-              <p className="mt-1.5 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                {executionSuccessRate}%
-              </p>
-              <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                {executions.length} recent audited runs
+                Handled end-to-end by AI copilot
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                AI Credit & Auto-Reply Performance
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-                7-day copilot utilization
-              </p>
-              <div className="h-60 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={aiBundle?.usage.dailyCredits ?? []}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" vertical={false} />
-                    <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#0f172a',
-                        border: 'none',
-                        borderRadius: '8px',
-                        color: '#f8fafc',
-                        fontSize: '12px',
-                      }}
-                    />
-                    <Area type="monotone" dataKey="credits" name="Credits" stroke="#2563eb" fill="#2563eb" fillOpacity={0.14} />
-                    <Area type="monotone" dataKey="autoReplies" name="Auto-Replies" stroke="#16a34a" fill="#16a34a" fillOpacity={0.1} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Automation Performance by Workflow
-                </h3>
-              </div>
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-slate-100 dark:border-slate-800 text-xs text-slate-500">
-                    <th className="py-2.5 px-4 font-medium">Workflow</th>
-                    <th className="py-2.5 px-4 font-medium">State</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Total Runs</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {workflows.map((wf) => (
-                    <tr key={wf.id}>
-                      <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
-                        {wf.name}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <StatusIndicator
-                          tone={wf.enabled ? 'success' : 'neutral'}
-                          label={wf.enabled ? 'Active' : 'Paused'}
-                        />
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                        {wf.executionsCount.toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              AI Credit & Auto-Reply Performance
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+              7-day copilot utilization
+            </p>
+            <div className="h-60 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={aiBundle?.usage.dailyCredits ?? []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" vertical={false} />
+                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0f172a',
+                      border: 'none',
+                      borderRadius: '8px',
+                      color: '#f8fafc',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Area type="monotone" dataKey="credits" name="Credits" stroke="#2563eb" fill="#2563eb" fillOpacity={0.14} />
+                  <Area type="monotone" dataKey="autoReplies" name="Auto-Replies" stroke="#16a34a" fill="#16a34a" fillOpacity={0.1} />
+                </AreaChart>
+              </ResponsiveContainer>
             </div>
           </div>
         </div>

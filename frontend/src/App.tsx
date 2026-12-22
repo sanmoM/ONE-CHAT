@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAppStore } from '@/store/useAppStore';
 import { connectWorkspaceSocket, disconnectWorkspaceSocket } from '@/services/socketClient';
@@ -10,7 +10,6 @@ import { DashboardPage } from '@/pages/DashboardPage';
 import { InboxPage } from '@/pages/InboxPage';
 import { ChannelsPage } from '@/pages/ChannelsPage';
 import { ContactsPage } from '@/pages/ContactsPage';
-import { AutomationPage } from '@/pages/AutomationPage';
 import { AnalyticsPage } from '@/pages/AnalyticsPage';
 import { AiAssistantPage } from '@/pages/AiAssistantPage';
 import { EcommercePage } from '@/pages/EcommercePage';
@@ -37,14 +36,33 @@ function MainRouter() {
     activeSection,
     theme,
     setCommandPaletteOpen,
+    setAuthMode,
   } = useAppStore();
+
+  const [resetToken, setResetToken] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('reset_token');
+  });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('reset_token');
+    if (token) {
+      setResetToken(token);
+      setAuthMode('reset-password');
+      params.delete('reset_token');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+  }, [setAuthMode]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || resetToken) {
       disconnectWorkspaceSocket();
       return;
     }
@@ -52,7 +70,7 @@ function MainRouter() {
     return () => {
       cleanup();
     };
-  }, [isAuthenticated, authToken, activeWorkspaceId]);
+  }, [isAuthenticated, authToken, activeWorkspaceId, resetToken]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -65,10 +83,13 @@ function MainRouter() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [setCommandPaletteOpen]);
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated || resetToken) {
     return (
       <>
-        <AuthScreen />
+        <AuthScreen
+          initialResetToken={resetToken}
+          onResetTokenConsumed={() => setResetToken(null)}
+        />
         <Toaster />
       </>
     );
@@ -84,8 +105,6 @@ function MainRouter() {
         return <ChannelsPage />;
       case 'contacts':
         return <ContactsPage />;
-      case 'automation':
-        return <AutomationPage />;
       case 'analytics':
         return <AnalyticsPage />;
       case 'ai-assistant':

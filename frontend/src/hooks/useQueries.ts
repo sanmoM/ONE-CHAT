@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   aiApi,
-  automationApi,
   billingApi,
   channelApi,
   contactApi,
@@ -16,7 +15,6 @@ import {
 } from '@/services/apiClient';
 import {
   AiSettings,
-  AutomationWorkflow,
   ChatWidgetConfig,
   Conversation,
   ConversationStatus,
@@ -36,8 +34,6 @@ export const queryKeys = {
   contacts: ['contacts'] as const,
   agents: ['agents'] as const,
   teams: ['teams'] as const,
-  workflows: ['workflows'] as const,
-  executions: ['workflow-executions'] as const,
   ai: ['ai'] as const,
   aiBrain: ['ai-brain'] as const,
   ecommerce: ['ecommerce'] as const,
@@ -393,30 +389,6 @@ export function useUpdateTeamMutation() {
   return useMutation({
     mutationFn: (team: Team) => teamApi.updateTeam(team),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.teams }),
-  });
-}
-
-export function useWorkflowsQuery() {
-  return useQuery({ queryKey: queryKeys.workflows, queryFn: automationApi.listWorkflows });
-}
-
-export function useSaveWorkflowMutation() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (wf: AutomationWorkflow) => automationApi.saveWorkflow(wf),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.workflows }),
-  });
-}
-
-export function useWorkflowExecutionsQuery() {
-  return useQuery({ queryKey: queryKeys.executions, queryFn: automationApi.listExecutions });
-}
-
-export function useLogExecutionMutation() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: automationApi.logExecution,
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.executions }),
   });
 }
 
