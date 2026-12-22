@@ -580,6 +580,26 @@ export function useBillingCheckoutMutation() {
   });
 }
 
+export function useCreateBillingInvoiceMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: billingApi.createInvoice,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
+  });
+}
+
+export function useMarkBillingInvoicePaidMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: billingApi.markInvoicePaid,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
+  });
+}
+
 export function useUpdatePaymentMethodMutation() {
   const qc = useQueryClient();
   return useMutation({
@@ -722,6 +742,14 @@ export function useUpdateEcommerceOrderStatusMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ecommerceApi.updateOrderStatus,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useUpdateEcommerceOrderPaymentStatusMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.updateOrderPaymentStatus,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
   });
 }

@@ -3,9 +3,11 @@ import {
   Building2,
   CalendarClock,
   Check,
+  CheckCircle2,
   CreditCard,
   Download,
   FileText,
+  Plus,
   Printer,
   ShieldCheck,
   Smartphone,
@@ -16,10 +18,13 @@ import {
   useBillingAuditQuery,
   useBillingCheckoutMutation,
   useChannelsQuery,
+  useCreateBillingInvoiceMutation,
   useDashboardQuery,
+  useMarkBillingInvoicePaidMutation,
   useUpdatePaymentMethodMutation,
   useUpdateSubscriptionMutation,
 } from '@/hooks/useQueries';
+import { billingApi } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import {
   BillingCadence,
@@ -62,6 +67,8 @@ export function BillingPage() {
   const { data: aiBundle } = useAiBundleQuery();
   const updateSubscription = useUpdateSubscriptionMutation();
   const checkoutMutation = useBillingCheckoutMutation();
+  const createInvoiceMutation = useCreateBillingInvoiceMutation();
+  const markInvoicePaidMutation = useMarkBillingInvoicePaidMutation();
   const updatePaymentMethod = useUpdatePaymentMethodMutation();
   const pushToast = useAppStore((s) => s.pushToast);
   const currentUser = useAppStore((s) => s.currentUser);
@@ -71,6 +78,21 @@ export function BillingPage() {
   const [selectedInvoice, setSelectedInvoice] = useState<BillingInvoice | null>(null);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [deactivateModalOpen, setDeactivateModalOpen] = useState(false);
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+
+  // Create Invoice modal state
+  const [createInvoiceOpen, setCreateInvoiceOpen] = useState(false);
+  const [invPlanPreset, setInvPlanPreset] = useState<'Starter' | 'Growth' | 'Scale' | 'custom'>('Starter');
+  const [invCadence, setInvCadence] = useState<BillingCadence>('monthly');
+  const [invDescription, setInvDescription] = useState('');
+  const [invAmount, setInvAmount] = useState('1000');
+  const [invTax, setInvTax] = useState('0');
+  const [invStatus, setInvStatus] = useState<'Paid' | 'Pending'>('Paid');
+  const [invMethod, setInvMethod] = useState<CheckoutMethod>('bkash');
+  const [invSenderNumber, setInvSenderNumber] = useState('');
+  const [invTrxId, setInvTrxId] = useState('');
+  const [invEmail, setInvEmail] = useState('');
+  const [invError, setInvError] = useState('');
 
   // Checkout modal state
   const [checkoutPlan, setCheckoutPlan] = useState<PlanId | null>(null);
@@ -204,16 +226,140 @@ export function BillingPage() {
 
       const activatedPlan = getPlanDefinition(result.subscription.planId);
       setCheckoutPlan(null);
+      setTab('invoices');
       setSelectedInvoice(result.invoice);
       pushToast({
         title: `${activatedPlan.name} Plan activated`,
-        description: `Invoice ${result.invoice.id} paid (${formatBdt(result.invoice.amount)}).`,
+        description: `Invoice ${result.invoice.id} created (${formatBdt(result.invoice.amount)}). Ready to download.`,
         variant: 'success',
       });
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Unable to complete checkout. Please check your details.';
       setCheckoutError(msg);
+    }
+  };
+
+  const openCreateInvoiceModal = () => {
+    const presetPlan = subscription.planId || 'Starter';
+    const def = getPlanDefinition(presetPlan);
+    const amount =
+      subscription.cadence === 'annual' ? def.annualTotalPrice : def.monthlyPrice;
+    setInvPlanPreset(presetPlan);
+    setInvCadence(subscription.cadence);
+    setInvDescription(`${def.name} Plan (${subscription.cadence})`);
+    setInvAmount(String(amount));
+    setInvTax('0');
+    setInvStatus('Paid');
+    setInvMethod('bkash');
+    setInvSenderNumber('');
+    setInvTrxId('');
+    setInvEmail(currentUser.email || '');
+    setInvError('');
+    setCreateInvoiceOpen(true);
+  };
+
+  const applyInvoicePreset = (preset: 'Starter' | 'Growth' | 'Scale' | 'custom', cadence: BillingCadence) => {
+    setInvPlanPreset(preset);
+    setInvCadence(cadence);
+    if (preset === 'custom') return;
+    const def = getPlanDefinition(preset);
+    setInvDescription(`${def.name} Plan (${cadence})`);
+    setInvAmount(String(cadence === 'annual' ? def.annualTotalPrice : def.monthlyPrice));
+  };
+
+  const handleCreateInvoiceSubmit = async () => {
+    setInvError('');
+    const amt = Number(invAmount);
+    const tax = Number(invTax || 0);
+    if (!invDescription.trim() || invDescription.trim().length < 2) {
+      setInvError('Enter an invoice description.');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setInvError('Enter a valid amount greater than 0.');
+      return;
+    }
+    if (!Number.isFinite(tax) || tax < 0) {
+      setInvError('Tax must be 0 or greater.');
+      return;
+    }
+    try {
+      const res = await createInvoiceMutation.mutateAsync({
+        planId: invPlanPreset === 'custom' ? undefined : invPlanPreset,
+        cadence: invCadence,
+        description: invDescription.trim(),
+        amount: amt,
+        tax,
+        status: invStatus,
+        paymentMethod: invMethod,
+        senderNumber: invSenderNumber.trim() || undefined,
+        transactionId: invTrxId.trim() || undefined,
+        billingEmail: invEmail.trim() || undefined,
+      });
+      setCreateInvoiceOpen(false);
+      setTab('invoices');
+      setSelectedInvoice(res.invoice);
+      pushToast({
+        title: `Invoice ${res.invoice.id} created`,
+        description:
+          res.payment
+            ? `Recorded in Payment History (${formatBdt(res.invoice.amount)}).`
+            : `Saved as Pending (${formatBdt(res.invoice.amount)}).`,
+        variant: 'success',
+      });
+    } catch (err) {
+      setInvError(err instanceof Error ? err.message : 'Unable to create invoice.');
+    }
+  };
+
+  const handleDownloadInvoice = async (invoiceId: string) => {
+    setDownloadingInvoiceId(invoiceId);
+    try {
+      const blob = await billingApi.downloadInvoice(invoiceId);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `invoice-${invoiceId.replace(/[^A-Za-z0-9_-]/g, '')}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      pushToast({
+        title: `Downloaded ${invoiceId}`,
+        description: 'Open the file to view or save as PDF.',
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Failed to download invoice',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        variant: 'error',
+      });
+    } finally {
+      setDownloadingInvoiceId(null);
+    }
+  };
+
+  const handleMarkInvoicePaid = async (inv: BillingInvoice) => {
+    try {
+      const res = await markInvoicePaidMutation.mutateAsync({
+        id: inv.id,
+        paymentMethod: inv.paymentMethod || 'Manual Payment',
+        transactionRef: inv.transactionRef,
+      });
+      setSelectedInvoice(res.invoice);
+      pushToast({
+        title: `Invoice ${inv.id} marked Paid`,
+        description: `Payment ${res.payment.id} added to Payment History.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Could not update invoice',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        variant: 'error',
+      });
     }
   };
 
@@ -318,17 +464,45 @@ export function BillingPage() {
       header: 'Receipt',
       align: 'right',
       render: (inv) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            setSelectedInvoice(inv);
-          }}
-        >
-          <FileText className="h-3.5 w-3.5" />
-          Details
-        </Button>
+        <div className="inline-flex items-center gap-1">
+          {inv.status === 'Pending' && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={markInvoicePaidMutation.isPending}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleMarkInvoicePaid(inv);
+              }}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Mark Paid
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={downloadingInvoiceId === inv.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleDownloadInvoice(inv.id);
+            }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            {downloadingInvoiceId === inv.id ? '...' : 'Download'}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedInvoice(inv);
+            }}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Details
+          </Button>
+        </div>
       ),
     },
   ];
@@ -391,6 +565,25 @@ export function BillingPage() {
         <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
           {formatBdt(p.amount)}
         </span>
+      ),
+    },
+    {
+      key: 'receipt',
+      header: 'Invoice',
+      align: 'right',
+      render: (p) => (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={downloadingInvoiceId === p.invoiceId}
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleDownloadInvoice(p.invoiceId);
+          }}
+        >
+          <Download className="h-3.5 w-3.5" />
+          Download
+        </Button>
       ),
     },
   ];
@@ -732,34 +925,140 @@ export function BillingPage() {
       )}
 
       {tab === 'invoices' && (
-        <DataTable
-          data={invoices}
-          columns={invoiceColumns}
-          rowKey={(inv) => inv.id}
-          onRowClick={(inv) => setSelectedInvoice(inv)}
-          emptyState={
-            <EmptyState
-              icon={FileText}
-              title="No invoices yet"
-              description="Complete a plan checkout or renewal to generate your first BDT invoice."
-            />
-          }
-        />
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Invoices ({invoices.length})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Total paid:{' '}
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                  {formatBdt(
+                    invoices
+                      .filter((i) => i.status === 'Paid')
+                      .reduce((sum, i) => sum + i.amount, 0)
+                  )}
+                </span>{' '}
+                · Create invoices manually or automatically after subscribing.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => openCheckout(subscription.planId, subscription.cadence)}>
+                Subscribe / Checkout
+              </Button>
+              <Button size="sm" onClick={openCreateInvoiceModal}>
+                <Plus className="h-4 w-4" />
+                Create Invoice
+              </Button>
+            </div>
+          </div>
+
+          <DataTable
+            data={invoices}
+            columns={invoiceColumns}
+            rowKey={(inv) => inv.id}
+            onRowClick={(inv) => setSelectedInvoice(inv)}
+            emptyState={
+              <EmptyState
+                icon={FileText}
+                title="No invoices yet"
+                description="Complete a plan checkout or click Create Invoice to generate and download your first BDT invoice."
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button size="sm" onClick={openCreateInvoiceModal}>
+                      <Plus className="h-4 w-4" />
+                      Create Invoice
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => openCheckout(subscription.planId, subscription.cadence)}
+                    >
+                      Subscribe & Generate Invoice
+                    </Button>
+                  </div>
+                }
+              />
+            }
+          />
+        </div>
       )}
 
       {tab === 'payments' && (
-        <DataTable
-          data={payments}
-          columns={paymentColumns}
-          rowKey={(p) => p.id}
-          emptyState={
-            <EmptyState
-              icon={CreditCard}
-              title="No payments recorded"
-              description="Completed bKash, Nagad, Rocket, Card, and Bank payments will appear here."
-            />
-          }
-        />
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Payment History ({payments.length})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Total succeeded:{' '}
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                  {formatBdt(
+                    payments
+                      .filter((p) => p.status === 'Succeeded')
+                      .reduce((sum, p) => sum + p.amount, 0)
+                  )}
+                </span>{' '}
+                · Every paid subscription and invoice appears here with downloadable receipt.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {payments.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    downloadCsv(
+                      'payment-history.csv',
+                      payments.map((p) => ({
+                        TransactionID: p.id,
+                        InvoiceID: p.invoiceId,
+                        Date: p.date,
+                        Method: p.method,
+                        Reference: p.reference || '',
+                        Status: p.status,
+                        AmountBDT: p.amount,
+                      }))
+                    );
+                    pushToast({ title: 'Exported payment history CSV', variant: 'success' });
+                  }}
+                >
+                  <Download className="h-4 w-4" />
+                  Export CSV
+                </Button>
+              )}
+              <Button size="sm" onClick={openCreateInvoiceModal}>
+                <Plus className="h-4 w-4" />
+                Record Payment / Invoice
+              </Button>
+            </div>
+          </div>
+
+          <DataTable
+            data={payments}
+            columns={paymentColumns}
+            rowKey={(p) => p.id}
+            onRowClick={(p) => {
+              const match = invoices.find((i) => i.id === p.invoiceId);
+              if (match) setSelectedInvoice(match);
+            }}
+            emptyState={
+              <EmptyState
+                icon={CreditCard}
+                title="No payments recorded"
+                description="Completed bKash, Nagad, Rocket, Card, and Bank payments will appear here automatically."
+                action={
+                  <Button size="sm" onClick={openCreateInvoiceModal}>
+                    <Plus className="h-4 w-4" />
+                    Record Payment / Invoice
+                  </Button>
+                }
+              />
+            }
+          />
+        </div>
       )}
 
       {/* Checkout Dialog */}
@@ -1016,11 +1315,22 @@ export function BillingPage() {
               <Button variant="outline" onClick={() => setSelectedInvoice(null)}>
                 Close
               </Button>
+              {selectedInvoice.status === 'Pending' && (
+                <Button
+                  variant="outline"
+                  disabled={markInvoicePaidMutation.isPending}
+                  onClick={() => void handleMarkInvoicePaid(selectedInvoice)}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Mark as Paid
+                </Button>
+              )}
               <Button variant="outline" onClick={() => handlePrintInvoice(selectedInvoice)}>
                 <Printer className="h-4 w-4" />
-                Print Receipt
+                Print / PDF
               </Button>
               <Button
+                variant="outline"
                 onClick={() => {
                   downloadCsv(
                     `${selectedInvoice.id}.csv`,
@@ -1036,18 +1346,167 @@ export function BillingPage() {
                     }))
                   );
                   pushToast({
-                    title: `Downloaded ${selectedInvoice.id} receipt`,
+                    title: `Downloaded ${selectedInvoice.id} CSV`,
                     variant: 'success',
                   });
                 }}
               >
+                CSV
+              </Button>
+              <Button
+                disabled={downloadingInvoiceId === selectedInvoice.id}
+                onClick={() => void handleDownloadInvoice(selectedInvoice.id)}
+              >
                 <Download className="h-4 w-4" />
-                Download CSV
+                {downloadingInvoiceId === selectedInvoice.id
+                  ? 'Downloading...'
+                  : 'Download Invoice'}
               </Button>
             </div>
           </div>
         )}
       </Drawer>
+
+      {/* Create Invoice Dialog */}
+      <Dialog
+        open={createInvoiceOpen}
+        onClose={() => setCreateInvoiceOpen(false)}
+        title="Create Billing Invoice"
+        description="Generate a BDT invoice. Paid invoices are added to Payment History automatically and can be downloaded immediately."
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Plan Preset</label>
+              <Select
+                value={invPlanPreset}
+                onChange={(e) =>
+                  applyInvoicePreset(
+                    e.target.value as 'Starter' | 'Growth' | 'Scale' | 'custom',
+                    invCadence
+                  )
+                }
+              >
+                <option value="Starter">Starter (1,000 BDT/mo)</option>
+                <option value="Growth">Growth (3,000 BDT/mo)</option>
+                <option value="Scale">Scale Pro (5,000 BDT/mo)</option>
+                <option value="custom">Custom Invoice</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Billing Cycle</label>
+              <Select
+                value={invCadence}
+                onChange={(e) =>
+                  applyInvoicePreset(invPlanPreset, e.target.value as BillingCadence)
+                }
+              >
+                <option value="monthly">Monthly</option>
+                <option value="annual">Annual (2 Months Free)</option>
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium mb-1">Description *</label>
+            <Input
+              value={invDescription}
+              onChange={(e) => setInvDescription(e.target.value)}
+              placeholder="e.g. Scale Plan (monthly)"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Amount (BDT) *</label>
+              <Input
+                type="number"
+                min={1}
+                value={invAmount}
+                onChange={(e) => setInvAmount(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">VAT / Tax (BDT)</label>
+              <Input
+                type="number"
+                min={0}
+                value={invTax}
+                onChange={(e) => setInvTax(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Status</label>
+              <Select
+                value={invStatus}
+                onChange={(e) => setInvStatus(e.target.value as 'Paid' | 'Pending')}
+              >
+                <option value="Paid">Paid (log payment)</option>
+                <option value="Pending">Pending</option>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Payment Method</label>
+              <Select
+                value={invMethod}
+                onChange={(e) => setInvMethod(e.target.value as CheckoutMethod)}
+              >
+                <option value="bkash">bKash</option>
+                <option value="nagad">Nagad</option>
+                <option value="rocket">Rocket</option>
+                <option value="card">Card</option>
+                <option value="bank">Bank Transfer</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Sender Number (optional)</label>
+              <Input
+                placeholder="017XXXXXXXX"
+                value={invSenderNumber}
+                onChange={(e) => setInvSenderNumber(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">TrxID / Reference</label>
+              <Input
+                placeholder="e.g. BL74K2M9PX"
+                value={invTrxId}
+                onChange={(e) => setInvTrxId(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Billing Email</label>
+              <Input
+                type="email"
+                placeholder="you@company.com"
+                value={invEmail}
+                onChange={(e) => setInvEmail(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {invError && <p className="text-xs text-red-600 dark:text-red-400">{invError}</p>}
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <Button variant="outline" onClick={() => setCreateInvoiceOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={createInvoiceMutation.isPending}
+              onClick={() => void handleCreateInvoiceSubmit()}
+            >
+              {createInvoiceMutation.isPending ? 'Creating...' : 'Create Invoice'}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
 
       {/* Cancel Renewal Confirm */}
       <ConfirmDialog

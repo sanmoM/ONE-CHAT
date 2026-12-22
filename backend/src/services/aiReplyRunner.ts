@@ -159,6 +159,8 @@ export async function dispatchAiReplyToConversation(params: {
       orderId: changedOrder.id,
       orderNumber: changedOrder.orderNumber,
     });
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'products' });
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'payments' });
   }
 
   const nowIso = new Date().toISOString();

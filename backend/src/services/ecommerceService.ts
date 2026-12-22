@@ -595,6 +595,9 @@ export function formatOrderConfirmationText(params: {
   total: number;
   currency: string;
   paymentMethod: string;
+  paymentStatus?: string;
+  paymentId?: string;
+  paymentReference?: string;
   status: string;
   isBengali: boolean;
 }): string {
@@ -609,41 +612,78 @@ export function formatOrderConfirmationText(params: {
     total,
     currency,
     paymentMethod,
+    paymentStatus,
+    paymentId,
+    paymentReference,
     status,
     isBengali,
   } = params;
 
+  const isCod = paymentStatus === 'COD' || (paymentMethod === 'COD' && paymentStatus !== 'Paid');
+  const paymentMethodLabel = isBengali
+    ? paymentMethod === 'COD'
+      ? 'ক্যাশ অন ডেলিভারি (Cash on Delivery)'
+      : paymentMethod
+    : paymentMethod === 'COD'
+    ? 'Cash on Delivery (COD)'
+    : paymentMethod;
+  const paymentStatusLabel = isBengali
+    ? paymentStatus === 'Paid'
+      ? 'পরিশোধিত (Paid)'
+      : paymentStatus === 'Refunded'
+      ? 'রিফান্ড করা হয়েছে (Refunded)'
+      : isCod
+      ? 'ক্যাশ অন ডেলিভারি (ডেলিভারির সময় পরিশোধ)'
+      : 'অপেক্ষমাণ (Pending)'
+    : paymentStatus === 'Paid'
+    ? 'Paid'
+    : paymentStatus === 'Refunded'
+    ? 'Refunded'
+    : isCod
+    ? 'Cash on Delivery (pay upon delivery)'
+    : 'Pending';
+
   const itemLines = items.map(
     (i) =>
-      `- ${i.productName}${i.variant ? ` (${i.variant})` : ''} x ${i.quantity} = ${i.lineTotal} ${currency}`
+      `- ${i.productName}${i.variant ? ` (${i.variant})` : ''} x ${i.quantity} (${i.unitPrice} ${currency} each) = ${i.lineTotal} ${currency}`
   );
 
   if (isBengali) {
     return [
       `অর্ডার কনফার্মেশন (${status})`,
-      `অর্ডার নম্বর: ${orderNumber}`,
+      `অর্ডার আইডি: ${orderNumber}`,
+      ...(paymentId ? [`পেমেন্ট আইডি: ${paymentId}`] : []),
       `নাম: ${customerName}`,
       `মোবাইল: ${customerPhone}`,
       `ডেলিভারি ঠিকানা: ${deliveryAddress}`,
-      'পণ্য:',
+      'অর্ডারের বিবরণ:',
       ...itemLines,
       `পণ্যের মূল্য: ${subtotal} ${currency}`,
       `ডেলিভারি চার্জ: ${deliveryCharge} ${currency}`,
-      `সর্বমোট: ${total} ${currency} (${paymentMethod})`,
+      `সর্বমোট: ${total} ${currency}`,
+      `পেমেন্ট মাধ্যম: ${paymentMethodLabel}`,
+      `পেমেন্ট স্ট্যাটাস: ${paymentStatusLabel}`,
+      ...(paymentReference ? [`ট্রানজেকশন রেফারেন্স: ${paymentReference}`] : []),
+      `আপনার অর্ডারটি আমাদের অর্ডার হিস্টোরিতে সংরক্ষণ করা হয়েছে এবং প্রোডাক্টের স্টক আপডেট করা হয়েছে।`,
     ].join('\n');
   }
 
   return [
     `Order Confirmation (${status})`,
-    `Order Number: ${orderNumber}`,
+    `Order ID: ${orderNumber}`,
+    ...(paymentId ? [`Payment ID: ${paymentId}`] : []),
     `Customer: ${customerName}`,
     `Mobile: ${customerPhone}`,
-    `Address: ${deliveryAddress}`,
-    'Items:',
+    `Delivery Address: ${deliveryAddress}`,
+    'Order Details:',
     ...itemLines,
     `Subtotal: ${subtotal} ${currency}`,
     `Delivery Charge: ${deliveryCharge} ${currency}`,
-    `Total: ${total} ${currency} (${paymentMethod})`,
+    `Total: ${total} ${currency}`,
+    `Payment Method: ${paymentMethodLabel}`,
+    `Payment Status: ${paymentStatusLabel}`,
+    ...(paymentReference ? [`Transaction Ref: ${paymentReference}`] : []),
+    `Your order has been saved to our order history and product stock has been updated.`,
   ].join('\n');
 }
 

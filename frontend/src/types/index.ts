@@ -570,6 +570,8 @@ export type EcommerceOrderStatus =
 
 export type EcommercePaymentMethod = 'COD' | 'bKash' | 'Nagad' | 'Rocket' | 'Card' | 'Bank' | 'Other';
 
+export type EcommerceOrderPaymentStatus = 'Paid' | 'Pending' | 'COD' | 'Refunded';
+
 export interface EcommerceOrderItem {
   productId: string;
   productName: string;
@@ -598,6 +600,9 @@ export interface EcommerceOrder {
   total: number;
   currency: string;
   paymentMethod: EcommercePaymentMethod;
+  paymentStatus?: EcommerceOrderPaymentStatus;
+  paymentId?: string;
+  paymentReference?: string;
   status: EcommerceOrderStatus;
   cancellationRequestedAt?: string;
   note?: string;

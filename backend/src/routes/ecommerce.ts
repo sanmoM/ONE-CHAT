@@ -96,6 +96,8 @@ const orderCreateSchema = z.object({
     .enum(['COD', 'bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'])
     .optional()
     .default('COD'),
+  paymentStatus: z.enum(['Paid', 'Pending', 'COD', 'Refunded']).optional(),
+  paymentReference: z.string().trim().max(160).optional().default(''),
   note: z.string().trim().max(400).optional().default(''),
   items: z
     .array(
@@ -110,6 +112,11 @@ const orderCreateSchema = z.object({
 
 const orderStatusSchema = z.object({
   status: z.enum(['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled']),
+});
+
+const orderPaymentStatusSchema = z.object({
+  paymentStatus: z.enum(['Paid', 'Pending', 'COD', 'Refunded']),
+  reference: z.string().trim().max(160).optional(),
 });
 
 export function createEcommerceRouter(io: SocketIOServer): Router {
@@ -342,6 +349,8 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     const workspaceId = getWorkspaceId(req);
     const result = await dataStore.createEcommerceOrder(workspaceId, {
       ...parsed.data,
+      paymentStatusOverride: parsed.data.paymentStatus,
+      paymentReference: parsed.data.paymentReference,
       source: 'manual',
     });
     if (!result.ok) {
@@ -350,7 +359,7 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     await dataStore.addAuditLog(workspaceId, {
       actor: req.auth!.name,
       action: `Created order ${result.order.orderNumber}`,
-      target: `${result.order.customerName} · ${result.order.total} ${result.order.currency}`,
+      target: `${result.order.customerName} · ${result.order.total} ${result.order.currency} (${result.order.paymentStatus})`,
       ipAddress: req.ip || '127.0.0.1',
     });
     io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', {
@@ -358,6 +367,8 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
       orderId: result.order.id,
       orderNumber: result.order.orderNumber,
     });
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'products' });
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'payments' });
     return res.status(201).json(result.order);
   });
 
@@ -379,8 +390,46 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
       kind: 'orders',
       orderId: updated.id,
     });
+    if (parsed.data.status === 'Cancelled') {
+      io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'products' });
+      io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'payments' });
+    }
     return res.json(updated);
   });
+
+  router.patch(
+    '/orders/:id/payment-status',
+    requireAuth,
+    requireSameOriginOrHeader,
+    async (req, res) => {
+      const parsed = orderPaymentStatusSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ message: 'Invalid payment status' });
+      }
+      const workspaceId = getWorkspaceId(req);
+      const updated = await dataStore.updateEcommerceOrderPaymentStatus(
+        workspaceId,
+        String(req.params.id),
+        parsed.data.paymentStatus,
+        parsed.data.reference
+      );
+      if (!updated) {
+        return res.status(404).json({ message: 'Order not found' });
+      }
+      await dataStore.addAuditLog(workspaceId, {
+        actor: req.auth!.name,
+        action: `Updated payment status for ${updated.order.orderNumber}`,
+        target: `${parsed.data.paymentStatus} (${updated.order.paymentId || 'linked'})`,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+      io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', {
+        kind: 'orders',
+        orderId: updated.order.id,
+      });
+      io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'payments' });
+      return res.json(updated.order);
+    }
+  );
 
   router.patch(
     '/orders/:id/cancel-request',

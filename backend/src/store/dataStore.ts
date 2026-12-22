@@ -66,6 +66,7 @@ import type {
   EcommerceConfig,
   EcommerceOrder,
   EcommerceOrderItem,
+  EcommerceOrderPaymentStatus,
   EcommerceOrderStatus,
   EcommercePaymentMethod,
   EcommercePaymentRecord,
@@ -2528,6 +2529,100 @@ export const dataStore = {
     return structuredClone(record);
   },
 
+  async getBillingInvoiceById(
+    workspaceId: string,
+    invoiceId: string
+  ): Promise<BillingInvoice | null> {
+    await ensureWorkspaceDefaults(workspaceId);
+    if (isMongoConnected()) {
+      const doc = await InvoiceModel.findOne({ workspaceId, id: invoiceId }).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      return { ...rest, currency: 'BDT' as const } as BillingInvoice;
+    }
+    const found = mem.invoices.find((i) => i.workspaceId === workspaceId && i.id === invoiceId);
+    if (!found) return null;
+    const { workspaceId: _w, ...rest } = found;
+    void _w;
+    return structuredClone({ ...rest, currency: 'BDT' as const });
+  },
+
+  async markBillingInvoicePaid(
+    workspaceId: string,
+    invoiceId: string,
+    paymentInfo: { paymentMethod?: string; transactionRef?: string }
+  ): Promise<{ invoice: BillingInvoice; payment: PaymentTransaction } | null> {
+    await ensureWorkspaceDefaults(workspaceId);
+    const existing = await this.getBillingInvoiceById(workspaceId, invoiceId);
+    if (!existing) return null;
+    if (existing.status === 'Paid') {
+      const existingPay = isMongoConnected()
+        ? await PaymentTransactionModel.findOne({ workspaceId, invoiceId }).lean<Record<string, any>>()
+        : mem.payments.find((p) => p.workspaceId === workspaceId && p.invoiceId === invoiceId);
+      if (existingPay) {
+        const cleanPay = isMongoConnected()
+          ? (({ workspaceId: _w, ...rest }) => {
+              void _w;
+              return rest;
+            })(stripMongoMeta(existingPay) as any)
+          : (({ workspaceId: _w, ...rest }) => {
+              void _w;
+              return rest;
+            })(existingPay as any);
+        return { invoice: existing, payment: cleanPay as PaymentTransaction };
+      }
+    }
+
+    const updatedMethod = paymentInfo.paymentMethod?.trim() || existing.paymentMethod || 'Manual Payment';
+    const updatedRef = paymentInfo.transactionRef?.trim() || existing.transactionRef || '';
+    const today = new Date().toISOString().slice(0, 10);
+    const payment: PaymentTransaction = {
+      id: `PAY-${today.replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      date: today,
+      amount: existing.amount,
+      currency: 'BDT',
+      method: updatedMethod,
+      reference: updatedRef,
+      status: 'Succeeded',
+      invoiceId: existing.id,
+    };
+
+    const updatedInvoice: BillingInvoice = {
+      ...existing,
+      status: 'Paid',
+      paymentMethod: updatedMethod,
+      transactionRef: updatedRef,
+    };
+
+    if (isMongoConnected()) {
+      await Promise.all([
+        InvoiceModel.updateOne(
+          { workspaceId, id: invoiceId },
+          {
+            $set: {
+              status: 'Paid',
+              paymentMethod: updatedMethod,
+              transactionRef: updatedRef,
+            },
+          }
+        ),
+        PaymentTransactionModel.create({ ...payment, workspaceId }),
+      ]);
+      return { invoice: updatedInvoice, payment };
+    }
+
+    const idx = mem.invoices.findIndex((i) => i.workspaceId === workspaceId && i.id === invoiceId);
+    if (idx !== -1) {
+      mem.invoices[idx] = { ...updatedInvoice, workspaceId };
+    }
+    mem.payments.unshift({ ...payment, workspaceId });
+    return {
+      invoice: structuredClone(updatedInvoice),
+      payment: structuredClone(payment),
+    };
+  },
+
   async getBillingBundle(workspaceId: string): Promise<{
     invoices: BillingInvoice[];
     payments: PaymentTransaction[];
@@ -4242,18 +4337,23 @@ export const dataStore = {
       deliveryAddress: string;
       city?: string;
       paymentMethod?: EcommercePaymentMethod;
+      paymentStatusOverride?: EcommerceOrderPaymentStatus;
+      paymentReference?: string;
       note?: string;
       deliveryChargeOverride?: number;
       statusOverride?: EcommerceOrderStatus;
       items: Array<{ productId: string; quantity: number; variant?: string }>;
     }
-  ): Promise<{ ok: true; order: EcommerceOrder } | { ok: false; error: string }> {
+  ): Promise<
+    | { ok: true; order: EcommerceOrder; paymentRecord: EcommercePaymentRecord; stockUpdated: boolean }
+    | { ok: false; error: string }
+  > {
     if (!input.items.length) {
       return { ok: false, error: 'Order must contain at least one product.' };
     }
     const cfg = await this.getEcommerceConfig(workspaceId);
     const resolvedItems: EcommerceOrderItem[] = [];
-    const stockUpdates: Array<{ productId: string; nextStock: number }> = [];
+    const remainingStockByProduct = new Map<string, number>();
 
     for (const reqItem of input.items) {
       const qty = Math.floor(Number(reqItem.quantity));
@@ -4264,13 +4364,16 @@ export const dataStore = {
       if (!product || !product.active) {
         return { ok: false, error: `Selected product (${reqItem.productId}) is not available.` };
       }
-      if (product.stock < qty) {
+      const availableStock = remainingStockByProduct.has(product.id)
+        ? remainingStockByProduct.get(product.id)!
+        : product.stock;
+      if (availableStock < qty) {
         return {
           ok: false,
           error:
-            product.stock <= 0
+            availableStock <= 0
               ? `"${product.name}" is currently out of stock.`
-              : `Only ${product.stock} ${product.unit || 'pcs'} of "${product.name}" left in stock.`,
+              : `Only ${availableStock} ${product.unit || 'pcs'} of "${product.name}" left in stock.`,
         };
       }
       const unitPrice =
@@ -4289,9 +4392,7 @@ export const dataStore = {
         variant: (reqItem.variant || '').trim(),
         lineTotal: unitPrice * qty,
       });
-      if (cfg.autoReduceStock) {
-        stockUpdates.push({ productId: product.id, nextStock: Math.max(0, product.stock - qty) });
-      }
+      remainingStockByProduct.set(product.id, Math.max(0, availableStock - qty));
     }
 
     const subtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotal, 0);
@@ -4315,9 +4416,16 @@ export const dataStore = {
         : Math.max(0, Number(cfg.deliveryChargeOutside ?? 120));
     const total = subtotal + deliveryCharge;
 
+    const paymentMethod: EcommercePaymentMethod = input.paymentMethod || 'COD';
+    const paymentStatus: EcommerceOrderPaymentStatus =
+      input.paymentStatusOverride || (paymentMethod === 'COD' ? 'COD' : 'Pending');
+    const paymentReference = (input.paymentReference || '').trim();
+
     const nowIso = new Date().toISOString();
     const dateStamp = nowIso.slice(0, 10).replace(/-/g, '');
     const orderNumber = `ORD-${dateStamp}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const paymentId = `PAY-${dateStamp}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
     const order: EcommerceOrder & { workspaceId: string } = {
       id: `ord_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       workspaceId,
@@ -4336,28 +4444,70 @@ export const dataStore = {
       deliveryCharge,
       total,
       currency: cfg.currency || 'BDT',
-      paymentMethod: input.paymentMethod || 'COD',
+      paymentMethod,
+      paymentStatus,
+      paymentId,
+      paymentReference,
       status: input.statusOverride || (cfg.autoConfirmOrders ? 'Confirmed' : 'Pending'),
       note: (input.note || '').trim(),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
-    // Decrement stock in DB / memory
-    for (const upd of stockUpdates) {
-      await this.updateEcommerceProduct(workspaceId, upd.productId, { stock: upd.nextStock });
+    // Decrement product stock reliably when enabled
+    let stockUpdated = false;
+    if (cfg.autoReduceStock) {
+      for (const [productId, nextStock] of remainingStockByProduct.entries()) {
+        await this.updateEcommerceProduct(workspaceId, productId, { stock: nextStock });
+        stockUpdated = true;
+      }
     }
 
+    let savedOrder: EcommerceOrder;
     if (isMongoConnected()) {
       const doc = await EcommerceOrderModel.create(order);
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc.toObject())!;
       void _w;
-      return { ok: true, order: rest as EcommerceOrder };
+      savedOrder = rest as EcommerceOrder;
+    } else {
+      mem.ecommerceOrders.unshift(order);
+      const { workspaceId: _w, ...rest } = order;
+      void _w;
+      savedOrder = structuredClone(rest as EcommerceOrder);
     }
-    mem.ecommerceOrders.unshift(order);
-    const { workspaceId: _w, ...rest } = order;
-    void _w;
-    return { ok: true, order: structuredClone(rest as EcommerceOrder) };
+
+    // Automatically log linked Payment History entry (Paid / Pending / Cash on Delivery)
+    const payRecordStatus: EcommercePaymentRecordStatus =
+      paymentStatus === 'Paid'
+        ? 'Paid'
+        : paymentStatus === 'Refunded'
+        ? 'Refunded'
+        : 'Pending';
+    const paymentNote =
+      paymentStatus === 'COD'
+        ? `Cash on Delivery for ${orderNumber}`
+        : paymentStatus === 'Paid'
+        ? `Paid via ${paymentMethod} for ${orderNumber}`
+        : paymentStatus === 'Refunded'
+        ? `Refunded for ${orderNumber}`
+        : `Awaiting ${paymentMethod} payment for ${orderNumber}`;
+
+    const paymentRecord = await this.createEcommercePayment(workspaceId, {
+      paymentId,
+      orderNumber,
+      customerName: savedOrder.customerName,
+      customerPhone: savedOrder.customerPhone,
+      amount: savedOrder.total,
+      currency: savedOrder.currency,
+      method: paymentMethod,
+      status: payRecordStatus,
+      reference: paymentReference,
+      note: paymentNote,
+      source: 'manual',
+      paidAt: nowIso,
+    });
+
+    return { ok: true, order: savedOrder, paymentRecord, stockUpdated };
   },
 
   async updateEcommerceOrderStatus(
@@ -4396,6 +4546,33 @@ export const dataStore = {
           });
         }
       }
+      // Update any linked Pending payment record to Failed upon order cancellation
+      if (isMongoConnected()) {
+        await EcommercePaymentRecordModel.updateMany(
+          {
+            workspaceId,
+            status: 'Pending',
+            $or: [
+              ...(existing.paymentId ? [{ paymentId: existing.paymentId }] : []),
+              { orderNumber: existing.orderNumber },
+            ],
+          },
+          { $set: { status: 'Failed', note: `Order ${existing.orderNumber} cancelled`, updatedAt: nowIso } }
+        );
+      } else {
+        for (const p of mem.ecommercePayments) {
+          if (
+            p.workspaceId === workspaceId &&
+            p.status === 'Pending' &&
+            ((existing.paymentId && p.paymentId === existing.paymentId) ||
+              p.orderNumber === existing.orderNumber)
+          ) {
+            p.status = 'Failed';
+            p.note = `Order ${existing.orderNumber} cancelled`;
+            p.updatedAt = nowIso;
+          }
+        }
+      }
     }
 
     if (isMongoConnected()) {
@@ -4419,6 +4596,154 @@ export const dataStore = {
     const { workspaceId: _w, ...rest } = target;
     void _w;
     return structuredClone(rest as EcommerceOrder);
+  },
+
+  async updateEcommerceOrderPaymentStatus(
+    workspaceId: string,
+    orderId: string,
+    paymentStatus: EcommerceOrderPaymentStatus,
+    reference?: string
+  ): Promise<{ order: EcommerceOrder; paymentRecord?: EcommercePaymentRecord } | null> {
+    const nowIso = new Date().toISOString();
+    const dateStamp = nowIso.slice(0, 10).replace(/-/g, '');
+    const cleanRef = reference !== undefined ? reference.trim().slice(0, 160) : undefined;
+
+    let existing: EcommerceOrder | null = null;
+    if (isMongoConnected()) {
+      const doc = await EcommerceOrderModel.findOne({ workspaceId, id: orderId }).lean<
+        Record<string, any>
+      >();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      existing = rest as EcommerceOrder;
+    } else {
+      const found = mem.ecommerceOrders.find(
+        (o) => o.workspaceId === workspaceId && o.id === orderId
+      );
+      if (!found) return null;
+      const { workspaceId: _w, ...rest } = found;
+      void _w;
+      existing = structuredClone(rest as EcommerceOrder);
+    }
+
+    const paymentId =
+      existing.paymentId?.trim() ||
+      `PAY-${dateStamp}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const nextReference = cleanRef !== undefined ? cleanRef : existing.paymentReference || '';
+    const nextMethod: EcommercePaymentMethod =
+      paymentStatus === 'COD' ? 'COD' : existing.paymentMethod;
+
+    const orderPatch: Record<string, any> = {
+      paymentStatus,
+      paymentId,
+      paymentReference: nextReference,
+      paymentMethod: nextMethod,
+      updatedAt: nowIso,
+    };
+
+    let updatedOrder: EcommerceOrder;
+    if (isMongoConnected()) {
+      const doc = await EcommerceOrderModel.findOneAndUpdate(
+        { workspaceId, id: orderId },
+        { $set: orderPatch },
+        { new: true }
+      ).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
+      void _w;
+      updatedOrder = rest as EcommerceOrder;
+    } else {
+      const target = mem.ecommerceOrders.find(
+        (o) => o.workspaceId === workspaceId && o.id === orderId
+      );
+      if (!target) return null;
+      target.paymentStatus = paymentStatus;
+      target.paymentId = paymentId;
+      target.paymentReference = nextReference;
+      target.paymentMethod = nextMethod;
+      target.updatedAt = nowIso;
+      const { workspaceId: _w, ...rest } = target;
+      void _w;
+      updatedOrder = structuredClone(rest as EcommerceOrder);
+    }
+
+    const payRecordStatus: EcommercePaymentRecordStatus =
+      paymentStatus === 'Paid'
+        ? 'Paid'
+        : paymentStatus === 'Refunded'
+        ? 'Refunded'
+        : 'Pending';
+    const paymentNote =
+      paymentStatus === 'COD'
+        ? `Cash on Delivery for ${updatedOrder.orderNumber}`
+        : paymentStatus === 'Paid'
+        ? `Paid via ${nextMethod} for ${updatedOrder.orderNumber}`
+        : paymentStatus === 'Refunded'
+        ? `Refunded for ${updatedOrder.orderNumber}`
+        : `Awaiting ${nextMethod} payment for ${updatedOrder.orderNumber}`;
+
+    let paymentRecord: EcommercePaymentRecord | undefined;
+    if (isMongoConnected()) {
+      const existingPay = await EcommercePaymentRecordModel.findOneAndUpdate(
+        {
+          workspaceId,
+          $or: [{ paymentId }, { orderNumber: updatedOrder.orderNumber }],
+        },
+        {
+          $set: {
+            status: payRecordStatus,
+            method: nextMethod,
+            reference: nextReference,
+            note: paymentNote,
+            ...(paymentStatus === 'Paid' ? { paidAt: nowIso } : {}),
+            updatedAt: nowIso,
+          },
+        },
+        { new: true }
+      ).lean<Record<string, any>>();
+      if (existingPay) {
+        const { workspaceId: _w, ...rest } = stripMongoMeta(existingPay)!;
+        void _w;
+        paymentRecord = rest as EcommercePaymentRecord;
+      }
+    } else {
+      const existingPay = mem.ecommercePayments.find(
+        (p) =>
+          p.workspaceId === workspaceId &&
+          (p.paymentId === paymentId || p.orderNumber === updatedOrder.orderNumber)
+      );
+      if (existingPay) {
+        existingPay.status = payRecordStatus;
+        existingPay.method = nextMethod;
+        existingPay.reference = nextReference;
+        existingPay.note = paymentNote;
+        if (paymentStatus === 'Paid') existingPay.paidAt = nowIso;
+        existingPay.updatedAt = nowIso;
+        const { workspaceId: _w, ...rest } = existingPay;
+        void _w;
+        paymentRecord = structuredClone(rest as EcommercePaymentRecord);
+      }
+    }
+
+    if (!paymentRecord) {
+      paymentRecord = await this.createEcommercePayment(workspaceId, {
+        paymentId,
+        orderNumber: updatedOrder.orderNumber,
+        customerName: updatedOrder.customerName,
+        customerPhone: updatedOrder.customerPhone,
+        amount: updatedOrder.total,
+        currency: updatedOrder.currency,
+        method: nextMethod,
+        status: payRecordStatus,
+        reference: nextReference,
+        note: paymentNote,
+        source: 'manual',
+        paidAt: nowIso,
+      });
+    }
+
+    return { order: updatedOrder, paymentRecord };
   },
 
   async setEcommerceOrderCancellationRequested(

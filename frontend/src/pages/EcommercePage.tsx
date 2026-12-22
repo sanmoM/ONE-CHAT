@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
   Download,
   Edit3,
@@ -20,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useCreateEcommerceOrderMutation,
   useCreateEcommercePaymentMutation,
   useCreateEcommerceProductMutation,
   useDeleteEcommerceOrderMutation,
@@ -33,6 +36,7 @@ import {
   useSyncEcommerceProductsMutation,
   useUpdateEcommerceCancelRequestMutation,
   useUpdateEcommerceConfigMutation,
+  useUpdateEcommerceOrderPaymentStatusMutation,
   useUpdateEcommerceOrderStatusMutation,
   useUpdateEcommerceProductMutation,
 } from '@/hooks/useQueries';
@@ -40,6 +44,7 @@ import { ecommerceApi } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import type {
   EcommerceOrder,
+  EcommerceOrderPaymentStatus,
   EcommerceOrderStatus,
   EcommercePaymentMethod,
   EcommercePaymentRecord,
@@ -98,6 +103,33 @@ const PAYMENT_STATUSES: EcommercePaymentRecordStatus[] = [
   'Failed',
   'Refunded',
 ];
+
+const ORDER_PAYMENT_STATUSES: EcommerceOrderPaymentStatus[] = [
+  'Paid',
+  'COD',
+  'Pending',
+  'Refunded',
+];
+
+const ORDER_PAYMENT_BADGE_CLASS: Record<EcommerceOrderPaymentStatus, string> = {
+  Paid: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900',
+  COD: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900',
+  Pending: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900',
+  Refunded: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-900',
+};
+
+function getOrderPaymentStatus(order: EcommerceOrder): EcommerceOrderPaymentStatus {
+  if (order.paymentStatus) return order.paymentStatus;
+  return order.paymentMethod === 'COD' ? 'COD' : 'Pending';
+}
+
+function getOrderPaymentStatusLabel(status: EcommerceOrderPaymentStatus): string {
+  if (status === 'COD') return 'Cash on Delivery';
+  return status;
+}
+
+const PRODUCTS_PER_PAGE = 15;
+const ORDERS_PER_PAGE = 15;
 
 function isSafeHttpUrl(url?: string): boolean {
   if (!url) return false;
@@ -167,7 +199,9 @@ export function EcommercePage() {
   const deleteProduct = useDeleteEcommerceProductMutation();
   const importProducts = useImportEcommerceProductsMutation();
   const seedDemoProducts = useSeedDemoEcommerceProductsMutation();
+  const createOrder = useCreateEcommerceOrderMutation();
   const updateOrderStatus = useUpdateEcommerceOrderStatusMutation();
+  const updateOrderPaymentStatus = useUpdateEcommerceOrderPaymentStatusMutation();
   const updateCancelRequest = useUpdateEcommerceCancelRequestMutation();
   const deleteOrder = useDeleteEcommerceOrderMutation();
   const createPayment = useCreateEcommercePaymentMutation();
@@ -216,6 +250,7 @@ export function EcommercePage() {
 
   // Products state
   const [productSearch, setProductSearch] = useState('');
+  const [productPage, setProductPage] = useState(1);
   const [testQuery, setTestQuery] = useState('');
   const [testResults, setTestResults] = useState<Array<EcommerceProduct & { score: number }> | null>(null);
   const [testingSearch, setTestingSearch] = useState(false);
@@ -244,7 +279,21 @@ export function EcommercePage() {
   // Orders state
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | EcommerceOrderStatus>('all');
+  const [orderPaymentFilter, setOrderPaymentFilter] = useState<'all' | EcommerceOrderPaymentStatus>('all');
+  const [orderPage, setOrderPage] = useState(1);
   const [selectedOrder, setSelectedOrder] = useState<EcommerceOrder | null>(null);
+  const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [ordProductId, setOrdProductId] = useState('');
+  const [ordQty, setOrdQty] = useState('1');
+  const [ordVariant, setOrdVariant] = useState('');
+  const [ordName, setOrdName] = useState('');
+  const [ordPhone, setOrdPhone] = useState('');
+  const [ordAddress, setOrdAddress] = useState('');
+  const [ordCity, setOrdCity] = useState('Dhaka');
+  const [ordPaymentMethod, setOrdPaymentMethod] = useState<EcommercePaymentMethod>('COD');
+  const [ordPaymentStatus, setOrdPaymentStatus] = useState<EcommerceOrderPaymentStatus>('COD');
+  const [ordPaymentRef, setOrdPaymentRef] = useState('');
+  const [ordNote, setOrdNote] = useState('');
 
   // Payment history state
   const [paymentSearch, setPaymentSearch] = useState('');
@@ -291,19 +340,108 @@ export function EcommercePage() {
     );
   }, [products, productSearch]);
 
+  const totalProductPages = Math.max(1, Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE));
+  const safeProductPage = Math.min(productPage, totalProductPages);
+  const productPageStart = (safeProductPage - 1) * PRODUCTS_PER_PAGE;
+  const paginatedProducts = useMemo(
+    () => filteredProducts.slice(productPageStart, productPageStart + PRODUCTS_PER_PAGE),
+    [filteredProducts, productPageStart]
+  );
+  const productPageNumbers = useMemo(() => {
+    if (totalProductPages <= 7) {
+      return Array.from({ length: totalProductPages }, (_, i) => i + 1);
+    }
+    const pages: Array<number | 'ellipsis'> = [1];
+    const left = Math.max(2, safeProductPage - 1);
+    const right = Math.min(totalProductPages - 1, safeProductPage + 1);
+    if (left > 2) pages.push('ellipsis');
+    for (let p = left; p <= right; p += 1) pages.push(p);
+    if (right < totalProductPages - 1) pages.push('ellipsis');
+    pages.push(totalProductPages);
+    return pages;
+  }, [totalProductPages, safeProductPage]);
+
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return orders.filter((o) => {
       if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) return false;
+      const oPayStatus = getOrderPaymentStatus(o);
+      if (orderPaymentFilter !== 'all' && oPayStatus !== orderPaymentFilter) return false;
       if (!q) return true;
       return (
         o.orderNumber.toLowerCase().includes(q) ||
+        (o.paymentId || '').toLowerCase().includes(q) ||
         o.customerName.toLowerCase().includes(q) ||
         o.customerPhone.toLowerCase().includes(q) ||
         o.items.some((i) => i.productName.toLowerCase().includes(q))
       );
     });
-  }, [orders, orderSearch, orderStatusFilter]);
+  }, [orders, orderSearch, orderStatusFilter, orderPaymentFilter]);
+
+  const totalOrderPages = Math.max(1, Math.ceil(filteredOrders.length / ORDERS_PER_PAGE));
+  const safeOrderPage = Math.min(orderPage, totalOrderPages);
+  const orderPageStart = (safeOrderPage - 1) * ORDERS_PER_PAGE;
+  const paginatedOrders = useMemo(
+    () => filteredOrders.slice(orderPageStart, orderPageStart + ORDERS_PER_PAGE),
+    [filteredOrders, orderPageStart]
+  );
+
+  const openNewOrderModal = () => {
+    const firstInStock = products.find((p) => p.active && p.stock > 0) || products.find((p) => p.active);
+    setOrdProductId(firstInStock?.id || '');
+    setOrdQty('1');
+    setOrdVariant('');
+    setOrdName('');
+    setOrdPhone('');
+    setOrdAddress('');
+    setOrdCity('Dhaka');
+    setOrdPaymentMethod('COD');
+    setOrdPaymentStatus('COD');
+    setOrdPaymentRef('');
+    setOrdNote('');
+    setOrderModalOpen(true);
+  };
+
+  const handleCreateManualOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const qty = Math.floor(Number(ordQty));
+    if (!ordProductId) {
+      pushToast({ title: 'Select a product first', variant: 'error' });
+      return;
+    }
+    if (!Number.isFinite(qty) || qty < 1) {
+      pushToast({ title: 'Quantity must be at least 1', variant: 'error' });
+      return;
+    }
+    if (!ordName.trim() || !ordPhone.trim() || ordAddress.trim().length < 3) {
+      pushToast({ title: 'Enter customer name, mobile number, and address', variant: 'error' });
+      return;
+    }
+    try {
+      const created = await createOrder.mutateAsync({
+        customerName: ordName.trim(),
+        customerPhone: ordPhone.trim(),
+        deliveryAddress: ordAddress.trim(),
+        city: ordCity.trim(),
+        paymentMethod: ordPaymentMethod,
+        paymentStatus: ordPaymentStatus,
+        paymentReference: ordPaymentRef.trim(),
+        note: ordNote.trim(),
+        items: [{ productId: ordProductId, quantity: qty, variant: ordVariant.trim() }],
+      });
+      setOrderModalOpen(false);
+      setSelectedOrder(created);
+      pushToast({
+        title: `Order ${created.orderNumber} confirmed`,
+        description: `Payment ${created.paymentId || ''} (${getOrderPaymentStatusLabel(getOrderPaymentStatus(created))}) logged & stock updated.`,
+      });
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : 'Failed to create order',
+        variant: 'error',
+      });
+    }
+  };
 
   const filteredPayments = useMemo(() => {
     const rawQ = paymentSearch.trim().toLowerCase();
@@ -758,7 +896,8 @@ export function EcommercePage() {
 
   const handleExportOrdersCsv = () => {
     const header = [
-      'Order Number',
+      'Order ID',
+      'Payment ID',
       'Date',
       'Source',
       'Channel',
@@ -770,11 +909,14 @@ export function EcommercePage() {
       'Delivery Charge',
       'Total',
       'Currency',
-      'Payment',
-      'Status',
+      'Payment Method',
+      'Payment Status',
+      'Transaction Ref',
+      'Order Status',
     ];
     const rows = orders.map((o) => [
       o.orderNumber,
+      o.paymentId || '',
       o.createdAt,
       o.source,
       o.channel,
@@ -787,6 +929,8 @@ export function EcommercePage() {
       o.total,
       o.currency,
       o.paymentMethod,
+      getOrderPaymentStatusLabel(getOrderPaymentStatus(o)),
+      o.paymentReference || '',
       o.status,
     ]);
     const csv = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
@@ -882,7 +1026,7 @@ export function EcommercePage() {
         ]}
       />
 
-      {/* ORDERS TAB */}
+      {/* ORDERS TAB — ORDER HISTORY TABLE */}
       {activeTab === 'orders' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -891,122 +1035,204 @@ export function EcommercePage() {
                 <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <Input
                   value={orderSearch}
-                  onChange={(e) => setOrderSearch(e.target.value)}
-                  placeholder="Search order #, name, phone..."
+                  onChange={(e) => {
+                    setOrderSearch(e.target.value);
+                    setOrderPage(1);
+                  }}
+                  placeholder="Search order ID, payment ID, name, phone..."
                   className="pl-9 h-9"
                 />
               </div>
               <Select
                 value={orderStatusFilter}
-                onChange={(e) => setOrderStatusFilter(e.target.value as 'all' | EcommerceOrderStatus)}
+                onChange={(e) => {
+                  setOrderStatusFilter(e.target.value as 'all' | EcommerceOrderStatus);
+                  setOrderPage(1);
+                }}
                 className="h-9 w-40"
               >
-                <option value="all">All Statuses</option>
+                <option value="all">All Order Status</option>
                 {ORDER_STATUSES.map((st) => (
                   <option key={st} value={st}>
                     {st}
                   </option>
                 ))}
               </Select>
+              <Select
+                value={orderPaymentFilter}
+                onChange={(e) => {
+                  setOrderPaymentFilter(e.target.value as 'all' | EcommerceOrderPaymentStatus);
+                  setOrderPage(1);
+                }}
+                className="h-9 w-44"
+              >
+                <option value="all">All Payment Status</option>
+                {ORDER_PAYMENT_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {getOrderPaymentStatusLabel(st)}
+                  </option>
+                ))}
+              </Select>
             </div>
-            {orders.length > 0 && (
-              <Button variant="outline" size="sm" onClick={handleExportOrdersCsv}>
-                <Download className="h-3.5 w-3.5" />
-                Export CSV
+            <div className="flex flex-wrap items-center gap-2">
+              {orders.length > 0 && (
+                <Button variant="outline" size="sm" onClick={handleExportOrdersCsv}>
+                  <Download className="h-3.5 w-3.5" />
+                  Export CSV
+                </Button>
+              )}
+              <Button size="sm" onClick={openNewOrderModal}>
+                <Plus className="h-3.5 w-3.5" />
+                New Order
               </Button>
-            )}
+            </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 overflow-x-auto">
+          <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 overflow-hidden">
             {filteredOrders.length === 0 ? (
               <div className="p-12 text-center space-y-2">
                 <ShoppingBag className="h-9 w-9 mx-auto text-slate-300 dark:text-slate-600" />
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                  No orders yet
+                  No orders in order history yet
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                  When customers order products through Telegram, Messenger, or your inbox with AI enabled, confirmed orders appear here automatically.
+                  Confirmed orders from AI chat or manual creation appear here automatically with Order ID, details, Paid / Cash on Delivery payment history, and updated product stock.
                 </p>
               </div>
             ) : (
-              <table className="w-full text-left border-collapse min-w-[760px]">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    <th className="py-3 px-4">Order</th>
-                    <th className="py-3 px-4">Customer</th>
-                    <th className="py-3 px-4">Items</th>
-                    <th className="py-3 px-4">Total</th>
-                    <th className="py-3 px-4">Source</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                  {filteredOrders.map((order) => (
-                    <tr
-                      key={order.id}
-                      onClick={() => setSelectedOrder(order)}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
-                    >
-                      <td className="py-3 px-4">
-                        <p className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          {order.orderNumber}
-                        </p>
-                        <p className="text-[11px] text-slate-400">
-                          {formatRelativeTime(order.createdAt)}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-900 dark:text-slate-100">
-                          {order.customerName}
-                        </p>
-                        <p className="text-xs text-slate-500 font-mono">{order.customerPhone}</p>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-700 dark:text-slate-300">
-                        {order.items.map((i) => `${i.productName} x${i.quantity}`).join(', ')}
-                      </td>
-                      <td className="py-3 px-4 font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                        {order.total.toLocaleString('en-US')} {order.currency}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          {order.source === 'ai' ? 'AI Order' : 'Manual'} · {order.channel}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`inline-flex rounded border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE_CLASS[order.status]}`}
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[920px]">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <th className="py-3 px-4">Order ID</th>
+                        <th className="py-3 px-4">Customer</th>
+                        <th className="py-3 px-4">Order Details</th>
+                        <th className="py-3 px-4">Total</th>
+                        <th className="py-3 px-4">Payment</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                      {paginatedOrders.map((order) => {
+                        const payStatus = getOrderPaymentStatus(order);
+                        return (
+                          <tr
+                            key={order.id}
+                            onClick={() => setSelectedOrder(order)}
+                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
                           >
-                            {order.status}
-                          </span>
-                          {order.cancellationRequestedAt && order.status !== 'Cancelled' && (
-                            <span className="inline-flex rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
-                              Cancel Pending (Yes/No)
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td
-                        className="py-3 px-4 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await deleteOrder.mutateAsync(order.id);
-                            pushToast({ title: 'Order deleted' });
-                          }}
-                          aria-label={`Delete ${order.orderNumber}`}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                            <td className="py-3 px-4">
+                              <p className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                {order.orderNumber}
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                {formatRelativeTime(order.createdAt)} ·{' '}
+                                <span className="capitalize">
+                                  {order.source === 'ai' ? 'AI' : 'Manual'}
+                                </span>
+                              </p>
+                            </td>
+                            <td className="py-3 px-4">
+                              <p className="font-medium text-slate-900 dark:text-slate-100">
+                                {order.customerName}
+                              </p>
+                              <p className="text-xs text-slate-500 font-mono">{order.customerPhone}</p>
+                            </td>
+                            <td className="py-3 px-4">
+                              <p className="text-xs text-slate-800 dark:text-slate-200 max-w-[230px] truncate">
+                                {order.items.map((i) => `${i.productName} x${i.quantity}`).join(', ')}
+                              </p>
+                              <p className="text-[11px] text-slate-400 max-w-[230px] truncate">
+                                {order.deliveryAddress}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4 font-semibold tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                              {order.total.toLocaleString('en-US')} {order.currency}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex flex-col items-start gap-1">
+                                <span
+                                  className={`inline-flex rounded border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${ORDER_PAYMENT_BADGE_CLASS[payStatus]}`}
+                                >
+                                  {getOrderPaymentStatusLabel(payStatus)}
+                                </span>
+                                <span className="text-[11px] text-slate-500 font-mono whitespace-nowrap">
+                                  {order.paymentMethod}
+                                  {order.paymentId ? ` · ${order.paymentId}` : ''}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`inline-flex rounded border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE_CLASS[order.status]}`}
+                                >
+                                  {order.status}
+                                </span>
+                                {order.cancellationRequestedAt && order.status !== 'Cancelled' && (
+                                  <span className="inline-flex rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                                    Cancel Pending (Yes/No)
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td
+                              className="py-3 px-4 text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await deleteOrder.mutateAsync(order.id);
+                                  pushToast({ title: 'Order deleted' });
+                                }}
+                                aria-label={`Delete ${order.orderNumber}`}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+                  <span className="tabular-nums">
+                    Showing <strong className="font-semibold text-slate-900 dark:text-slate-100">{orderPageStart + 1}</strong>–
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                      {Math.min(orderPageStart + ORDERS_PER_PAGE, filteredOrders.length)}
+                    </strong>{' '}
+                    of <strong className="font-semibold text-slate-900 dark:text-slate-100">{filteredOrders.length}</strong> orders
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={safeOrderPage <= 1}
+                      onClick={() => setOrderPage(safeOrderPage - 1)}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Previous
+                    </Button>
+                    <span className="px-2 tabular-nums text-slate-500">
+                      {safeOrderPage} / {totalOrderPages}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={safeOrderPage >= totalOrderPages}
+                      onClick={() => setOrderPage(safeOrderPage + 1)}
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -1020,7 +1246,10 @@ export function EcommercePage() {
               <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <Input
                 value={productSearch}
-                onChange={(e) => setProductSearch(e.target.value)}
+                onChange={(e) => {
+                  setProductSearch(e.target.value);
+                  setProductPage(1);
+                }}
                 placeholder="Filter catalog by name, SKU..."
                 className="pl-9 h-9"
               />
@@ -1114,7 +1343,7 @@ export function EcommercePage() {
             )}
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 overflow-x-auto">
+          <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 overflow-hidden">
             {filteredProducts.length === 0 ? (
               <div className="p-12 text-center space-y-2">
                 <Package className="h-9 w-9 mx-auto text-slate-300 dark:text-slate-600" />
@@ -1139,19 +1368,21 @@ export function EcommercePage() {
                 )}
               </div>
             ) : (
-              <table className="w-full text-left border-collapse min-w-[760px]">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    <th className="py-3 px-4">Product</th>
-                    <th className="py-3 px-4">Category</th>
-                    <th className="py-3 px-4">Price</th>
-                    <th className="py-3 px-4">Stock</th>
-                    <th className="py-3 px-4">Active</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                  {filteredProducts.map((p) => (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[760px]">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <th className="py-3 px-4">Product</th>
+                        <th className="py-3 px-4">Category</th>
+                        <th className="py-3 px-4">Price</th>
+                        <th className="py-3 px-4">Stock</th>
+                        <th className="py-3 px-4">Active</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                      {paginatedProducts.map((p) => (
                     <tr key={p.id} className={p.active ? '' : 'opacity-60'}>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
@@ -1251,9 +1482,63 @@ export function EcommercePage() {
                         </div>
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+                  <span className="tabular-nums">
+                    Showing <strong className="font-semibold text-slate-900 dark:text-slate-100">{productPageStart + 1}</strong>–
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                      {Math.min(productPageStart + PRODUCTS_PER_PAGE, filteredProducts.length)}
+                    </strong>{' '}
+                    of <strong className="font-semibold text-slate-900 dark:text-slate-100">{filteredProducts.length}</strong> products
+                    <span className="ml-1.5 text-slate-400 dark:text-slate-500">({PRODUCTS_PER_PAGE} per page)</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={safeProductPage <= 1}
+                      onClick={() => setProductPage(safeProductPage - 1)}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Previous
+                    </Button>
+                    {productPageNumbers.map((item, idx) =>
+                      item === 'ellipsis' ? (
+                        <span key={`ellipsis-${idx}`} className="px-1.5 text-slate-400 select-none">
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => setProductPage(item)}
+                          aria-label={`Page ${item}`}
+                          aria-current={item === safeProductPage ? 'page' : undefined}
+                          className={`h-8 min-w-8 rounded-lg px-2 text-xs font-medium tabular-nums transition-colors cursor-pointer ${
+                            item === safeProductPage
+                              ? 'bg-blue-600 text-white shadow-xs'
+                              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {item}
+                        </button>
+                      )
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={safeProductPage >= totalProductPages}
+                      onClick={() => setProductPage(safeProductPage + 1)}
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -2082,6 +2367,64 @@ export function EcommercePage() {
               </div>
             </div>
 
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Payment History Status
+                  </p>
+                  <p className="text-xs font-mono text-slate-700 dark:text-slate-300 mt-0.5">
+                    {selectedOrder.paymentId || 'Auto-linked'} · {selectedOrder.paymentMethod}
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex rounded border px-2.5 py-0.5 text-xs font-semibold ${ORDER_PAYMENT_BADGE_CLASS[getOrderPaymentStatus(selectedOrder)]}`}
+                >
+                  {getOrderPaymentStatusLabel(getOrderPaymentStatus(selectedOrder))}
+                </span>
+              </div>
+              {selectedOrder.paymentReference && (
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Ref / TrxID: <span className="font-mono font-medium">{selectedOrder.paymentReference}</span>
+                </p>
+              )}
+              <div className="flex items-center gap-2">
+                <Select
+                  value={getOrderPaymentStatus(selectedOrder)}
+                  onChange={async (e) => {
+                    const paymentStatus = e.target.value as EcommerceOrderPaymentStatus;
+                    const updated = await updateOrderPaymentStatus.mutateAsync({
+                      id: selectedOrder.id,
+                      paymentStatus,
+                    });
+                    setSelectedOrder(updated);
+                    pushToast({
+                      title: `Payment status updated to ${getOrderPaymentStatusLabel(paymentStatus)}`,
+                    });
+                  }}
+                  className="h-8 flex-1 text-xs"
+                >
+                  {ORDER_PAYMENT_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {getOrderPaymentStatusLabel(st)}
+                    </option>
+                  ))}
+                </Select>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setPaymentSearch(selectedOrder.paymentId || selectedOrder.orderNumber);
+                    setActiveTab('payments');
+                    setSelectedOrder(null);
+                  }}
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  Payment History
+                </Button>
+              </div>
+            </div>
+
             {selectedOrder.note && (
               <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:border-amber-900 dark:text-amber-200">
                 Note: {selectedOrder.note}
@@ -2106,6 +2449,172 @@ export function EcommercePage() {
           </div>
         )}
       </Drawer>
+
+      {/* CREATE MANUAL ORDER DIALOG */}
+      <Dialog
+        open={orderModalOpen}
+        onClose={() => setOrderModalOpen(false)}
+        title="Confirm New Order"
+        description="Creates an Order ID, records Paid or Cash on Delivery payment history, and updates product stock automatically."
+      >
+        <form onSubmit={handleCreateManualOrder} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Product *
+              </label>
+              <Select
+                value={ordProductId}
+                onChange={(e) => setOrdProductId(e.target.value)}
+                required
+              >
+                <option value="">Select a product...</option>
+                {products
+                  .filter((p) => p.active)
+                  .map((p) => (
+                    <option key={p.id} value={p.id} disabled={p.stock <= 0}>
+                      {p.name} — {(p.salePrice && p.salePrice > 0 ? p.salePrice : p.price).toLocaleString('en-US')}{' '}
+                      {p.currency} (Stock: {p.stock} {p.unit})
+                    </option>
+                  ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Quantity *
+              </label>
+              <Input
+                type="number"
+                min="1"
+                value={ordQty}
+                onChange={(e) => setOrdQty(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Customer Name *
+              </label>
+              <Input
+                value={ordName}
+                onChange={(e) => setOrdName(e.target.value)}
+                placeholder="Rahim Uddin"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Mobile Number *
+              </label>
+              <Input
+                value={ordPhone}
+                onChange={(e) => setOrdPhone(e.target.value)}
+                placeholder="01712345678"
+                required
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Delivery Address *
+              </label>
+              <Input
+                value={ordAddress}
+                onChange={(e) => setOrdAddress(e.target.value)}
+                placeholder="House 12, Road 5, Dhanmondi"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                City
+              </label>
+              <Input
+                value={ordCity}
+                onChange={(e) => setOrdCity(e.target.value)}
+                placeholder="Dhaka"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Payment Method
+              </label>
+              <Select
+                value={ordPaymentMethod}
+                onChange={(e) => {
+                  const m = e.target.value as EcommercePaymentMethod;
+                  setOrdPaymentMethod(m);
+                  setOrdPaymentStatus(m === 'COD' ? 'COD' : 'Paid');
+                }}
+              >
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m} value={m}>
+                    {m === 'COD' ? 'Cash on Delivery (COD)' : m}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Payment Status
+              </label>
+              <Select
+                value={ordPaymentStatus}
+                onChange={(e) => setOrdPaymentStatus(e.target.value as EcommerceOrderPaymentStatus)}
+              >
+                <option value="COD">Cash on Delivery</option>
+                <option value="Paid">Paid</option>
+                <option value="Pending">Pending</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Variant (Optional)
+              </label>
+              <Input
+                value={ordVariant}
+                onChange={(e) => setOrdVariant(e.target.value)}
+                placeholder="e.g. Black / L"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Transaction Ref / TrxID (Optional)
+              </label>
+              <Input
+                value={ordPaymentRef}
+                onChange={(e) => setOrdPaymentRef(e.target.value)}
+                placeholder="bKash/Nagad TrxID"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Order Note (Optional)
+              </label>
+              <Input
+                value={ordNote}
+                onChange={(e) => setOrdNote(e.target.value)}
+                placeholder="Call before delivery"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setOrderModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={createOrder.isPending}>
+              {createOrder.isPending ? 'Confirming...' : 'Confirm Order'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* ADD PAYMENT DIALOG */}
       <Dialog

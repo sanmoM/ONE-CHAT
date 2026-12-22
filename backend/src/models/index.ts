@@ -662,6 +662,13 @@ const EcommerceOrderSchema = new Schema(
       enum: ['COD', 'bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'],
       default: 'COD',
     },
+    paymentStatus: {
+      type: String,
+      enum: ['Paid', 'Pending', 'COD', 'Refunded'],
+      default: 'COD',
+    },
+    paymentId: { type: String, default: '' },
+    paymentReference: { type: String, default: '' },
     status: {
       type: String,
       enum: ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled'],

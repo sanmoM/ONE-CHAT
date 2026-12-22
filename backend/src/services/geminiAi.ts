@@ -727,7 +727,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
           '- PRODUCT PAYMENT URL RULE: If the customer wants to pay for a product or asks for a payment link/URL (পেমেন্ট, পেইমেন্ট, payment, pay, pay link, কিভাবে টাকা দিবো, online pay), ALWAYS reply with that matched product exact Payment URL (if listed in the catalog).',
           '- If the customer wants to ORDER a product: first verify the requested quantity is available in stock. Then check if we have ALL required order details: (1) exact Product ID and Quantity, (2) Customer Full Name, (3) Mobile Number, (4) Full Delivery Address.',
           '- If ANY of those order details are missing, set shouldCreateOrder to false and politely ask ONLY for the missing details in the customer language.',
-          '- Only when the customer clearly confirms they want to place the order AND all required details (Product ID, Quantity, Name, Mobile Number, Delivery Address) are known (either from saved record or conversation), set shouldCreateOrder to true and fill orderIntent accurately. Do NOT write a fake order number yourself — our server will automatically create the real order and append the official Order Confirmation receipt to your reply.',
+          '- Only when the customer clearly confirms they want to place the order AND all required details (Product ID, Quantity, Name, Mobile Number, Delivery Address) are known (either from saved record or conversation), set shouldCreateOrder to true and fill orderIntent accurately. Set paymentMethod and paymentStatus accurately: use paymentStatus "Paid" ONLY if the customer explicitly confirmed they already paid (or gave a valid TrxID/reference), "COD" for Cash on Delivery (default when ordering without online payment), or "Pending" if they selected bKash/Nagad/Rocket/Card/Bank and have not paid yet. Do NOT write a fake order number or payment ID yourself — our server will automatically create the real order, log payment history, update product stock, and append the official Order Confirmation receipt to your reply.',
         ].join('\n')
       : '',
     'Return valid JSON matching the requested schema.',
@@ -846,6 +846,16 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
                       type: 'string',
                       enum: ['COD', 'bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'],
                     },
+                    paymentStatus: {
+                      type: 'string',
+                      enum: ['COD', 'Paid', 'Pending'],
+                      description:
+                        'Use "COD" for Cash on Delivery, "Paid" only if customer confirmed payment / TrxID, or "Pending" if online payment is not yet completed.',
+                    },
+                    paymentReference: {
+                      type: 'string',
+                      description: 'Transaction ID / reference if the customer shared one, or empty string.',
+                    },
                     note: { type: 'string' },
                   },
                   required: ['shouldCreateOrder'],
@@ -901,6 +911,8 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
         deliveryAddress?: string;
         city?: string;
         paymentMethod?: string;
+        paymentStatus?: string;
+        paymentReference?: string;
         note?: string;
       }
     | undefined;
@@ -1081,6 +1093,19 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     const ordPayment = allowedPayments.includes(orderIntent.paymentMethod as EcommercePaymentMethod)
       ? (orderIntent.paymentMethod as EcommercePaymentMethod)
       : 'COD';
+    const rawPayStatus = (orderIntent.paymentStatus || '').trim();
+    const ordPaymentRef =
+      typeof orderIntent.paymentReference === 'string'
+        ? stripAsterisks(orderIntent.paymentReference).trim().slice(0, 120)
+        : '';
+    const ordPaymentStatus =
+      rawPayStatus === 'Paid' && (ordPayment !== 'COD' || Boolean(ordPaymentRef))
+        ? 'Paid'
+        : rawPayStatus === 'Pending' && ordPayment !== 'COD'
+        ? 'Pending'
+        : ordPayment === 'COD'
+        ? 'COD'
+        : 'Pending';
 
     if (validItems.length > 0 && ordName && ordPhone && ordAddress.length >= 4) {
       const orderRes = await dataStore.createEcommerceOrder(workspaceId, {
@@ -1094,6 +1119,8 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
         deliveryAddress: ordAddress.slice(0, 400),
         city: typeof orderIntent.city === 'string' ? orderIntent.city.trim().slice(0, 80) : '',
         paymentMethod: ordPayment,
+        paymentStatusOverride: ordPaymentStatus,
+        paymentReference: ordPaymentRef,
         note: typeof orderIntent.note === 'string' ? stripAsterisks(orderIntent.note).slice(0, 300) : '',
         items: validItems,
       });
@@ -1111,6 +1138,9 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
           total: orderRes.order.total,
           currency: orderRes.order.currency,
           paymentMethod: orderRes.order.paymentMethod,
+          paymentStatus: orderRes.order.paymentStatus,
+          paymentId: orderRes.order.paymentId,
+          paymentReference: orderRes.order.paymentReference,
           status: orderRes.order.status,
           isBengali: isBengaliReply,
         });

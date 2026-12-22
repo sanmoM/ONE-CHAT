@@ -24,6 +24,7 @@ import {
   ConversationStatus,
   DashboardMetrics,
   EcommerceOrder,
+  EcommerceOrderPaymentStatus,
   EcommerceOrderStatus,
   EcommercePaymentMethod,
   EcommercePaymentRecord,
@@ -806,6 +807,45 @@ export const billingApi = {
     httpClient.patch<SubscriptionState>('/billing/subscription', patch).then((r) => r.data),
   updatePaymentMethod: (payload: { cardBrand: string; cardLast4: string; cardExpiry: string }) =>
     httpClient.put<SubscriptionState>('/billing/payment-method', payload).then((r) => r.data),
+  createInvoice: (payload: {
+    planId?: SubscriptionState['planId'];
+    cadence?: SubscriptionState['cadence'];
+    description: string;
+    amount: number;
+    tax?: number;
+    status: 'Paid' | 'Pending';
+    paymentMethod: 'bkash' | 'nagad' | 'rocket' | 'card' | 'bank';
+    senderNumber?: string;
+    transactionId?: string;
+    billingEmail?: string;
+  }) =>
+    httpClient
+      .post<{ invoice: BillingInvoice; payment: PaymentTransaction | null }>(
+        '/billing/invoices',
+        payload
+      )
+      .then((r) => r.data),
+  markInvoicePaid: (payload: {
+    id: string;
+    paymentMethod?: string;
+    transactionRef?: string;
+  }) =>
+    httpClient
+      .patch<{ invoice: BillingInvoice; payment: PaymentTransaction }>(
+        `/billing/invoices/${encodeURIComponent(payload.id)}/mark-paid`,
+        {
+          paymentMethod: payload.paymentMethod,
+          transactionRef: payload.transactionRef,
+        }
+      )
+      .then((r) => r.data),
+  downloadInvoice: async (invoiceId: string): Promise<Blob> => {
+    const resp = await httpClient.get(
+      `/billing/invoices/${encodeURIComponent(invoiceId)}/download`,
+      { responseType: 'blob' }
+    );
+    return resp.data as Blob;
+  },
 };
 
 export const settingsApi = {
@@ -908,12 +948,25 @@ export const ecommerceApi = {
     deliveryAddress: string;
     city?: string;
     paymentMethod?: EcommercePaymentMethod;
+    paymentStatus?: EcommerceOrderPaymentStatus;
+    paymentReference?: string;
     note?: string;
     items: Array<{ productId: string; quantity: number; variant?: string }>;
   }) => httpClient.post<EcommerceOrder>('/ecommerce/orders', payload).then((r) => r.data),
   updateOrderStatus: (payload: { id: string; status: EcommerceOrderStatus }) =>
     httpClient
       .patch<EcommerceOrder>(`/ecommerce/orders/${payload.id}/status`, { status: payload.status })
+      .then((r) => r.data),
+  updateOrderPaymentStatus: (payload: {
+    id: string;
+    paymentStatus: EcommerceOrderPaymentStatus;
+    reference?: string;
+  }) =>
+    httpClient
+      .patch<EcommerceOrder>(`/ecommerce/orders/${payload.id}/payment-status`, {
+        paymentStatus: payload.paymentStatus,
+        reference: payload.reference,
+      })
       .then((r) => r.data),
   updateOrderCancelRequest: (payload: { id: string; requested: boolean }) =>
     httpClient
