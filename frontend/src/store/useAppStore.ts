@@ -58,6 +58,7 @@ export type SettingsTabType =
   | 'workspace'
   | 'team'
   | 'notifications'
+  | 'smtp'
   | 'security'
   | 'audit'
   | 'api';

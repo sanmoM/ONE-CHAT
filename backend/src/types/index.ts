@@ -325,6 +325,41 @@ export interface WebhookEndpointConfig {
   enabled: boolean;
 }
 
+export interface SmtpConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  password: string;
+  fromName: string;
+  fromEmail: string;
+  appPublicUrl: string;
+  lastTestedAt: string;
+  lastTestStatus: 'success' | 'error' | '';
+  lastTestError: string;
+  updatedAt: string;
+}
+
+export interface SmtpPublicConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  hasPassword: boolean;
+  maskedPassword: string;
+  fromName: string;
+  fromEmail: string;
+  appPublicUrl: string;
+  lastTestedAt: string;
+  lastTestStatus: 'success' | 'error' | '';
+  lastTestError: string;
+  updatedAt: string;
+  source: 'panel' | 'env' | 'none';
+  configured: boolean;
+}
+
 export interface AuditLogEntry {
   id: string;
   actor: string;

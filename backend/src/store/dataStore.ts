@@ -32,6 +32,7 @@ import {
   PasswordResetOtpModel,
   PaymentTransactionModel,
   SessionModel,
+  SmtpConfigModel,
   SubscriptionModel,
   TeamModel,
   TelegramConfigModel,
@@ -43,7 +44,12 @@ import {
   WorkflowModel,
   WorkspaceModel,
 } from '../models';
-import { sha256Hex } from '../utils/crypto';
+import {
+  decryptSecret,
+  encryptSecret,
+  maskSecret as maskCryptoSecret,
+  sha256Hex,
+} from '../utils/crypto';
 import type {
   ActiveSession,
   Agent,
@@ -75,6 +81,8 @@ import type {
   EcommercePublicConfig,
   MessengerWebhookLogEntry,
   PaymentTransaction,
+  SmtpConfig,
+  SmtpPublicConfig,
   SubscriptionState,
   Team,
   TelegramWebhookLogEntry,
@@ -246,6 +254,7 @@ const mem = {
   auditLogs: [] as Array<AuditLogEntry & { workspaceId: string }>,
   apiKeys: [] as Array<ApiKeyRecord & { workspaceId: string; keyHash: string }>,
   webhookConfigs: new Map<string, WebhookEndpointConfig>(),
+  smtpConfigs: new Map<string, Omit<SmtpConfig, 'password'> & { passwordEncrypted: string }>(),
   widgetConfigs: new Map<string, ChatWidgetConfig>(),
   messengerConfigs: new Map<string, StoredMessengerConfig>(),
   messengerLogs: [] as Array<MessengerWebhookLogEntry & { workspaceId: string }>,
@@ -2897,6 +2906,211 @@ export const dataStore = {
     }
     mem.webhookConfigs.set(workspaceId, structuredClone(config));
     return structuredClone(config);
+  },
+
+  async getSmtpConfig(workspaceId: string): Promise<SmtpConfig> {
+    const empty: SmtpConfig = {
+      enabled: false,
+      host: '',
+      port: 587,
+      secure: false,
+      user: '',
+      password: '',
+      fromName: 'RelayDesk',
+      fromEmail: '',
+      appPublicUrl: '',
+      lastTestedAt: '',
+      lastTestStatus: '',
+      lastTestError: '',
+      updatedAt: '',
+    };
+    if (!workspaceId) return empty;
+    if (isMongoConnected()) {
+      const doc = await SmtpConfigModel.findOne({ workspaceId }).lean<Record<string, any>>();
+      if (!doc) return empty;
+      return {
+        enabled: Boolean(doc.enabled),
+        host: String(doc.host || ''),
+        port: Number(doc.port) || 587,
+        secure: Boolean(doc.secure),
+        user: String(doc.user || ''),
+        password: decryptSecret(String(doc.passwordEncrypted || '')),
+        fromName: String(doc.fromName || 'RelayDesk'),
+        fromEmail: String(doc.fromEmail || ''),
+        appPublicUrl: String(doc.appPublicUrl || ''),
+        lastTestedAt: String(doc.lastTestedAt || ''),
+        lastTestStatus: (doc.lastTestStatus === 'success' || doc.lastTestStatus === 'error'
+          ? doc.lastTestStatus
+          : '') as SmtpConfig['lastTestStatus'],
+        lastTestError: String(doc.lastTestError || ''),
+        updatedAt: String(doc.updatedAt || ''),
+      };
+    }
+    const stored = mem.smtpConfigs.get(workspaceId);
+    if (!stored) return empty;
+    const { passwordEncrypted, ...rest } = stored;
+    return {
+      ...structuredClone(rest),
+      password: decryptSecret(passwordEncrypted),
+    };
+  },
+
+  async getAnyActiveSmtpConfig(): Promise<SmtpConfig | null> {
+    if (isMongoConnected()) {
+      const docs = await SmtpConfigModel.find({ enabled: true })
+        .sort({ updatedAt: -1 })
+        .lean<Record<string, any>[]>();
+      for (const doc of docs) {
+        const password = decryptSecret(String(doc.passwordEncrypted || ''));
+        if (doc.host && doc.user && password) {
+          return {
+            enabled: true,
+            host: String(doc.host),
+            port: Number(doc.port) || 587,
+            secure: Boolean(doc.secure),
+            user: String(doc.user),
+            password,
+            fromName: String(doc.fromName || 'RelayDesk'),
+            fromEmail: String(doc.fromEmail || ''),
+            appPublicUrl: String(doc.appPublicUrl || ''),
+            lastTestedAt: String(doc.lastTestedAt || ''),
+            lastTestStatus: (doc.lastTestStatus === 'success' || doc.lastTestStatus === 'error'
+              ? doc.lastTestStatus
+              : '') as SmtpConfig['lastTestStatus'],
+            lastTestError: String(doc.lastTestError || ''),
+            updatedAt: String(doc.updatedAt || ''),
+          };
+        }
+      }
+      return null;
+    }
+    const entries = Array.from(mem.smtpConfigs.values()).sort((a, b) =>
+      String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    );
+    for (const entry of entries) {
+      if (!entry.enabled) continue;
+      const password = decryptSecret(entry.passwordEncrypted);
+      if (entry.host && entry.user && password) {
+        const { passwordEncrypted: _p, ...rest } = entry;
+        void _p;
+        return { ...structuredClone(rest), password };
+      }
+    }
+    return null;
+  },
+
+  async getSmtpPublicConfig(workspaceId: string): Promise<SmtpPublicConfig> {
+    const cfg = await dataStore.getSmtpConfig(workspaceId);
+    const panelConfigured = Boolean(cfg.enabled && cfg.host && cfg.user && cfg.password);
+    const envHasEmail = Boolean(
+      process.env.RESEND_API_KEY?.trim() ||
+        (process.env.SMTP_HOST?.trim() &&
+          process.env.SMTP_USER?.trim() &&
+          process.env.SMTP_PASS?.trim())
+    );
+    const source: SmtpPublicConfig['source'] = panelConfigured
+      ? 'panel'
+      : envHasEmail
+      ? 'env'
+      : 'none';
+    const { password, ...publicFields } = cfg;
+    return {
+      ...publicFields,
+      hasPassword: Boolean(password),
+      maskedPassword: maskCryptoSecret(password),
+      source,
+      configured: panelConfigured || envHasEmail,
+    };
+  },
+
+  async updateSmtpConfig(
+    workspaceId: string,
+    patch: {
+      enabled: boolean;
+      host: string;
+      port: number;
+      secure: boolean;
+      user: string;
+      password?: string;
+      clearPassword?: boolean;
+      fromName: string;
+      fromEmail: string;
+      appPublicUrl: string;
+    }
+  ): Promise<SmtpPublicConfig> {
+    const existing = await dataStore.getSmtpConfig(workspaceId);
+    let nextPassword = existing.password;
+    if (patch.clearPassword) {
+      nextPassword = '';
+    } else if (typeof patch.password === 'string' && patch.password.trim().length > 0) {
+      nextPassword = patch.password;
+    }
+    const storedRecord: Omit<SmtpConfig, 'password'> & { passwordEncrypted: string } = {
+      enabled: Boolean(patch.enabled),
+      host: patch.host.trim(),
+      port: patch.port,
+      secure: Boolean(patch.secure),
+      user: patch.user.trim(),
+      passwordEncrypted: encryptSecret(nextPassword),
+      fromName: patch.fromName.trim() || 'RelayDesk',
+      fromEmail: patch.fromEmail.trim(),
+      appPublicUrl: patch.appPublicUrl.trim(),
+      lastTestedAt: existing.lastTestedAt,
+      lastTestStatus: existing.lastTestStatus,
+      lastTestError: existing.lastTestError,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (isMongoConnected()) {
+      await SmtpConfigModel.findOneAndUpdate(
+        { workspaceId },
+        { $set: { ...storedRecord, workspaceId } },
+        { upsert: true, new: true }
+      );
+    } else {
+      mem.smtpConfigs.set(workspaceId, structuredClone(storedRecord));
+    }
+    return dataStore.getSmtpPublicConfig(workspaceId);
+  },
+
+  async recordSmtpTestResult(
+    workspaceId: string,
+    result: { ok: boolean; error?: string }
+  ): Promise<SmtpPublicConfig> {
+    const lastTestedAt = new Date().toISOString();
+    const lastTestStatus: SmtpConfig['lastTestStatus'] = result.ok ? 'success' : 'error';
+    const lastTestError = result.ok ? '' : String(result.error || '').slice(0, 300);
+
+    if (isMongoConnected()) {
+      await SmtpConfigModel.findOneAndUpdate(
+        { workspaceId },
+        { $set: { lastTestedAt, lastTestStatus, lastTestError, workspaceId } },
+        { upsert: true }
+      );
+    } else {
+      const existing = mem.smtpConfigs.get(workspaceId) ?? {
+        enabled: false,
+        host: '',
+        port: 587,
+        secure: false,
+        user: '',
+        passwordEncrypted: '',
+        fromName: 'RelayDesk',
+        fromEmail: '',
+        appPublicUrl: '',
+        lastTestedAt: '',
+        lastTestStatus: '' as const,
+        lastTestError: '',
+        updatedAt: '',
+      };
+      mem.smtpConfigs.set(workspaceId, {
+        ...existing,
+        lastTestedAt,
+        lastTestStatus,
+        lastTestError,
+      });
+    }
+    return dataStore.getSmtpPublicConfig(workspaceId);
   },
 
   async getWidgetConfig(workspaceId: string): Promise<ChatWidgetConfig> {

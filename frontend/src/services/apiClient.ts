@@ -34,6 +34,8 @@ import {
   MessengerServerState,
   NgrokStatus,
   PaymentTransaction,
+  SmtpConfigUpdatePayload,
+  SmtpPublicConfig,
   SubscriptionState,
   Team,
   TelegramServerState,
@@ -860,6 +862,25 @@ export const settingsApi = {
     httpClient.get<ChatWidgetConfig>('/settings/widget').then((r) => r.data),
   updateWidget: (config: ChatWidgetConfig) =>
     httpClient.put<ChatWidgetConfig>('/settings/widget', config).then((r) => r.data),
+  getSmtp: () =>
+    httpClient.get<SmtpPublicConfig>('/settings/smtp').then((r) => r.data),
+  updateSmtp: (payload: SmtpConfigUpdatePayload) =>
+    httpClient.put<SmtpPublicConfig>('/settings/smtp', payload).then((r) => r.data),
+  testSmtp: (payload: {
+    to: string;
+    host?: string;
+    port?: number;
+    secure?: boolean;
+    user?: string;
+    password?: string;
+    fromName?: string;
+    fromEmail?: string;
+  }) =>
+    httpClient
+      .post<{ ok: boolean; message: string; config: SmtpPublicConfig }>('/settings/smtp/test', payload, {
+        timeout: 25000,
+      })
+      .then((r) => r.data),
   listSessions: () => httpClient.get<ActiveSession[]>('/auth/sessions').then((r) => r.data),
   revokeSession: (sessionId: string) =>
     httpClient.delete<ActiveSession[]>(`/auth/sessions/${sessionId}`).then((r) => r.data),

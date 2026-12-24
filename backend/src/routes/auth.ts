@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import { Request, Router } from 'express';
 import { z } from 'zod';
 import { isAllowedOrigin, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
-import { isEmailDeliveryConfigured, sendPasswordResetEmail } from '../services/emailService';
+import {
+  resolveEmailDeliveryConfig,
+  sendPasswordResetEmail,
+} from '../services/emailService';
 import { dataStore } from '../store/dataStore';
 import {
   hashPassword,
@@ -61,11 +64,11 @@ function maskEmailAddress(email: string): string {
   return `${visible}***@${domain}`;
 }
 
-function resolveSafeAppBaseUrl(req: Request): string {
-  const envUrl = process.env.APP_PUBLIC_URL?.trim();
-  if (envUrl) {
+function resolveSafeAppBaseUrl(req: Request, configuredAppUrl?: string): string {
+  const candidateUrl = configuredAppUrl?.trim() || process.env.APP_PUBLIC_URL?.trim();
+  if (candidateUrl) {
     try {
-      const parsed = new URL(envUrl);
+      const parsed = new URL(candidateUrl);
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
         return parsed.origin;
       }
@@ -367,7 +370,8 @@ router.post('/forgot-password', requireSameOriginOrHeader, async (req, res) => {
   }
   const requestedEmail = parsed.data.email.toLowerCase();
   const user = await dataStore.findUserByEmail(requestedEmail);
-  const emailConfigured = isEmailDeliveryConfigured();
+  const deliveryConfig = await resolveEmailDeliveryConfig(user?.workspaceId);
+  const emailConfigured = deliveryConfig.mode !== 'none';
   let previewResetUrl: string | undefined;
 
   if (user) {
@@ -375,7 +379,7 @@ router.post('/forgot-password', requireSameOriginOrHeader, async (req, res) => {
     const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MINUTES * 60 * 1000);
     await dataStore.savePasswordResetToken(user.email, sha256Hex(rawToken), expiresAt);
 
-    const baseUrl = resolveSafeAppBaseUrl(req);
+    const baseUrl = resolveSafeAppBaseUrl(req, deliveryConfig.smtp?.appPublicUrl);
     const resetUrl = `${baseUrl}/?reset_token=${encodeURIComponent(rawToken)}`;
 
     if (emailConfigured) {
@@ -384,6 +388,7 @@ router.post('/forgot-password', requireSameOriginOrHeader, async (req, res) => {
         name: user.name,
         resetUrl,
         expiresMinutes: RESET_TOKEN_TTL_MINUTES,
+        workspaceId: user.workspaceId,
       });
       if (!mailResult.delivered) {
         console.error('[Auth] Failed to deliver password reset email:', mailResult.error);
@@ -399,7 +404,7 @@ router.post('/forgot-password', requireSameOriginOrHeader, async (req, res) => {
     delivery: emailConfigured ? 'email' : 'preview',
     message: emailConfigured
       ? `If an account exists for ${requestedEmail}, a password reset link has been sent to your email. Please check your inbox and spam folder.`
-      : `Email delivery is not configured on this server yet. Set SMTP or RESEND_API_KEY to email reset links automatically.`,
+      : `Email delivery is not configured yet. Open Settings → SMTP Email to configure your SMTP server.`,
     ...(previewResetUrl ? { previewResetUrl } : {}),
   });
 });

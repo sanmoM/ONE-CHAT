@@ -47,6 +47,40 @@ export function maskSecret(secret: string): string {
   return `••••${secret.slice(-4)}`;
 }
 
+function getEncryptionKey(): Buffer {
+  const raw =
+    process.env.SMTP_ENCRYPTION_KEY?.trim() ||
+    process.env.AUTH_TOKEN_SECRET?.trim() ||
+    getTokenSigningSecret();
+  return crypto.createHash('sha256').update(raw, 'utf8').digest();
+}
+
+export function encryptSecret(plaintext: string): string {
+  if (!plaintext) return '';
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64url')}:${authTag.toString('base64url')}:${encrypted.toString('base64url')}`;
+}
+
+export function decryptSecret(stored: string): string {
+  if (!stored) return '';
+  if (!stored.startsWith('enc:v1:')) return stored;
+  const parts = stored.split(':');
+  if (parts.length !== 5) return '';
+  try {
+    const iv = Buffer.from(parts[2], 'base64url');
+    const authTag = Buffer.from(parts[3], 'base64url');
+    const ciphertext = Buffer.from(parts[4], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
 export interface SignedTokenPayload {
   sid: string;
   uid: string;

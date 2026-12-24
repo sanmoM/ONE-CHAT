@@ -415,6 +415,26 @@ const WebhookConfigSchema = new Schema(
   { timestamps: true }
 );
 
+const SmtpConfigSchema = new Schema(
+  {
+    workspaceId: { type: String, required: true, unique: true },
+    enabled: { type: Boolean, default: false },
+    host: { type: String, default: '' },
+    port: { type: Number, default: 587 },
+    secure: { type: Boolean, default: false },
+    user: { type: String, default: '' },
+    passwordEncrypted: { type: String, default: '' },
+    fromName: { type: String, default: 'RelayDesk' },
+    fromEmail: { type: String, default: '' },
+    appPublicUrl: { type: String, default: '' },
+    lastTestedAt: { type: String, default: '' },
+    lastTestStatus: { type: String, enum: ['success', 'error', ''], default: '' },
+    lastTestError: { type: String, default: '' },
+    updatedAt: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+
 const WidgetConfigSchema = new Schema(
   {
     workspaceId: { type: String, required: true, unique: true },
@@ -559,6 +579,8 @@ export const AuditLogModel =
 export const ApiKeyModel = mongoose.models.ApiKey || mongoose.model('ApiKey', ApiKeySchema);
 export const WebhookConfigModel =
   mongoose.models.WebhookConfig || mongoose.model('WebhookConfig', WebhookConfigSchema);
+export const SmtpConfigModel =
+  mongoose.models.SmtpConfig || mongoose.model('SmtpConfig', SmtpConfigSchema);
 export const WidgetConfigModel =
   mongoose.models.WidgetConfig || mongoose.model('WidgetConfig', WidgetConfigSchema);
 export const MessengerConfigModel =

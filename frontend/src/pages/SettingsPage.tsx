@@ -24,6 +24,7 @@ import {
 import { isSocketLiveMode } from '@/services/socketClient';
 import { useAppStore } from '@/store/useAppStore';
 import { ActiveSession, ApiKeyRecord, AuditLogEntry } from '@/types';
+import { SmtpSettingsPanel } from '@/components/settings/SmtpSettingsPanel';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -191,7 +192,7 @@ export function SettingsPage() {
           Settings, Security & API
         </h2>
         <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-          Configure your profile, workspace policies, role defaults, notifications, security sessions, audit trail, and API webhooks.
+          Configure your profile, workspace policies, role defaults, notifications, SMTP email server, security sessions, audit trail, and API webhooks.
         </p>
       </div>
 
@@ -203,6 +204,7 @@ export function SettingsPage() {
           { id: 'workspace', label: 'Workspace & General' },
           { id: 'team', label: 'Team & Permissions' },
           { id: 'notifications', label: 'Notifications' },
+          { id: 'smtp', label: 'SMTP Email' },
           { id: 'security', label: 'Security & Sessions' },
           { id: 'audit', label: 'Audit Logs' },
           { id: 'api', label: 'API & Webhooks' },
@@ -440,6 +442,8 @@ export function SettingsPage() {
             </div>
           </div>
         )}
+
+        {settingsTab === 'smtp' && <SmtpSettingsPanel />}
 
         {settingsTab === 'security' && (
           <div className="space-y-6">

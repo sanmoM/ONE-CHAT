@@ -18,6 +18,7 @@ import {
   ChatWidgetConfig,
   Conversation,
   ConversationStatus,
+  SmtpConfigUpdatePayload,
   SubscriptionState,
   Team,
   WebhookEndpointConfig,
@@ -39,6 +40,7 @@ export const queryKeys = {
   ecommerce: ['ecommerce'] as const,
   billingAudit: ['billing-audit'] as const,
   settingsDeveloper: ['settings-developer'] as const,
+  smtpConfig: ['smtp-config'] as const,
   widgetConfig: ['widget-config'] as const,
   sessions: ['sessions'] as const,
 };
@@ -624,6 +626,38 @@ export function useUpdateWebhookConfigMutation() {
   return useMutation({
     mutationFn: (config: WebhookEndpointConfig) => settingsApi.updateWebhookConfig(config),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.settingsDeveloper }),
+  });
+}
+
+export function useSmtpConfigQuery() {
+  return useQuery({
+    queryKey: queryKeys.smtpConfig,
+    queryFn: settingsApi.getSmtp,
+    retry: false,
+  });
+}
+
+export function useUpdateSmtpConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: SmtpConfigUpdatePayload) => settingsApi.updateSmtp(payload),
+    onSuccess: (updated) => {
+      qc.setQueryData(queryKeys.smtpConfig, updated);
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
+  });
+}
+
+export function useTestSmtpConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: settingsApi.testSmtp,
+    onSuccess: (res) => {
+      if (res.config) {
+        qc.setQueryData(queryKeys.smtpConfig, res.config);
+      }
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
   });
 }
 
