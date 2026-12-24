@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { hasPermission, PermissionKey } from '../lib/rbac';
 import { dataStore } from '../store/dataStore';
 import { verifyAuthToken } from '../utils/crypto';
 
@@ -9,6 +10,7 @@ export interface AuthContext {
   name: string;
   role: string;
   workspaceId: string;
+  permissions: PermissionKey[];
 }
 
 declare global {
@@ -70,9 +72,10 @@ export async function verifyBearerSession(rawToken: string): Promise<AuthContext
     return null;
   }
   const user = await dataStore.findUserById(payload.uid);
-  if (!user) {
+  if (!user || user.status === 'disabled') {
     return null;
   }
+  const permissions = await dataStore.resolveUserPermissions(user.workspaceId, user);
   return {
     userId: user.id,
     sessionId: session.id,
@@ -80,6 +83,7 @@ export async function verifyBearerSession(rawToken: string): Promise<AuthContext
     name: user.name,
     role: user.role,
     workspaceId: user.workspaceId,
+    permissions,
   };
 }
 
@@ -95,6 +99,22 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
   req.auth = ctx;
   return next();
+}
+
+export function requirePermission(permission: PermissionKey) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.auth) {
+      return res.status(401).json({ message: 'Authentication required. Please sign in.' });
+    }
+    if (!hasPermission(req.auth.role, req.auth.permissions, permission)) {
+      return res.status(403).json({
+        message: 'You do not have permission to perform this action.',
+        code: 'PERMISSION_DENIED',
+        requiredPermission: permission,
+      });
+    }
+    return next();
+  };
 }
 
 export function getWorkspaceId(req: Request): string {

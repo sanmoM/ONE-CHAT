@@ -56,6 +56,7 @@ const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
 export type SettingsTabType =
   | 'profile'
   | 'workspace'
+  | 'users'
   | 'team'
   | 'notifications'
   | 'smtp'
@@ -73,18 +74,28 @@ interface AppState {
   setAuthToken: (token: string | null) => void;
   authMode: AuthScreenMode;
   setAuthMode: (mode: AuthScreenMode) => void;
-  signInDemo: (email?: string, name?: string, token?: string, id?: string) => void;
+  signInDemo: (
+    email?: string,
+    name?: string,
+    token?: string,
+    id?: string,
+    role?: string,
+    permissions?: string[]
+  ) => void;
   signOut: () => void;
 
   currentUser: {
     id: string;
     name: string;
     email: string;
+    role: string;
+    permissions: string[];
     avatarUrl: string;
     availability: AgentAvailability;
   };
   setCurrentUserAvailability: (availability: AgentAvailability) => void;
   updateCurrentUserProfile: (name: string, email: string) => void;
+  setCurrentUserAccess: (role: string, permissions: string[]) => void;
 
   activeWorkspaceId: string;
   setActiveWorkspaceId: (id: string) => void;
@@ -102,12 +113,6 @@ interface AppState {
 
   selectedConversationId: string;
   setSelectedConversationId: (id: string) => void;
-
-  onboardingOpen: boolean;
-  setOnboardingOpen: (open: boolean) => void;
-
-  workspaceSelectorOpen: boolean;
-  setWorkspaceSelectorOpen: (open: boolean) => void;
 
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -153,7 +158,7 @@ export const useAppStore = create<AppState>()(
       setAuthToken: (authToken) => set({ authToken }),
       authMode: 'login',
       setAuthMode: (authMode) => set({ authMode }),
-      signInDemo: (email, name, token, id) =>
+      signInDemo: (email, name, token, id, role, permissions) =>
         set((state) => ({
           isAuthenticated: true,
           authToken: token ?? state.authToken,
@@ -162,6 +167,8 @@ export const useAppStore = create<AppState>()(
             id: id || state.currentUser.id,
             email: email || state.currentUser.email,
             name: name || state.currentUser.name,
+            role: role ?? state.currentUser.role,
+            permissions: permissions ?? state.currentUser.permissions,
           },
         })),
       signOut: () =>
@@ -175,6 +182,8 @@ export const useAppStore = create<AppState>()(
             id: '',
             name: '',
             email: '',
+            role: '',
+            permissions: [],
             avatarUrl: '',
             availability: 'online',
           },
@@ -184,6 +193,8 @@ export const useAppStore = create<AppState>()(
         id: '',
         name: '',
         email: '',
+        role: '',
+        permissions: [],
         avatarUrl: '',
         availability: 'online',
       },
@@ -194,6 +205,10 @@ export const useAppStore = create<AppState>()(
       updateCurrentUserProfile: (name, email) =>
         set((state) => ({
           currentUser: { ...state.currentUser, name, email },
+        })),
+      setCurrentUserAccess: (role, permissions) =>
+        set((state) => ({
+          currentUser: { ...state.currentUser, role, permissions },
         })),
 
       activeWorkspaceId: '',
@@ -212,12 +227,6 @@ export const useAppStore = create<AppState>()(
 
       selectedConversationId: '',
       setSelectedConversationId: (selectedConversationId) => set({ selectedConversationId }),
-
-      onboardingOpen: false,
-      setOnboardingOpen: (onboardingOpen) => set({ onboardingOpen }),
-
-      workspaceSelectorOpen: false,
-      setWorkspaceSelectorOpen: (workspaceSelectorOpen) => set({ workspaceSelectorOpen }),
 
       commandPaletteOpen: false,
       setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),

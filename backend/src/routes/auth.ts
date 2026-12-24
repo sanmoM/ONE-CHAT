@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Request, Router } from 'express';
 import { z } from 'zod';
 import { isAllowedOrigin, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
+import { normalizeRole } from '../lib/rbac';
 import {
   resolveEmailDeliveryConfig,
   sendPasswordResetEmail,
@@ -195,6 +196,9 @@ router.post('/setup', requireSameOriginOrHeader, async (req, res) => {
   });
 
   const token = await issueUserSession(req, user);
+  const nowIso = new Date().toISOString();
+  await dataStore.updateUser(user.id, { lastLoginAt: nowIso });
+  const permissions = await dataStore.resolveUserPermissions(user.workspaceId, user);
   await dataStore.addAuditLog(user.workspaceId, {
     actor: user.name,
     action: 'Claimed initial workspace owner account',
@@ -209,8 +213,9 @@ router.post('/setup', requireSameOriginOrHeader, async (req, res) => {
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role,
+      role: normalizeRole(user.role),
       workspaceId: user.workspaceId,
+      permissions,
     },
   });
 });
@@ -225,6 +230,14 @@ router.post('/login', requireSameOriginOrHeader, async (req, res) => {
   if (!user || !verifyPassword(parsed.data.password, user.passwordHash)) {
     return res.status(401).json({ message: 'Invalid email or password credentials.' });
   }
+  if (user.status === 'disabled') {
+    return res.status(403).json({
+      message: 'This account has been disabled. Contact a workspace administrator.',
+    });
+  }
+
+  const normalizedRole = normalizeRole(user.role);
+  const permissions = await dataStore.resolveUserPermissions(user.workspaceId, user);
 
   if (user.twoFactorEnabled || parsed.data.requestTwoFactor) {
     const challengeToken = signAuthToken(
@@ -232,7 +245,7 @@ router.post('/login', requireSameOriginOrHeader, async (req, res) => {
         sid: `2fa_${Date.now()}`,
         uid: user.id,
         email: user.email,
-        role: user.role,
+        role: normalizedRole,
         kind: '2fa',
       },
       10 * 60 * 1000
@@ -244,12 +257,14 @@ router.post('/login', requireSameOriginOrHeader, async (req, res) => {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role,
+        role: normalizedRole,
         workspaceId: user.workspaceId,
+        permissions,
       },
     });
   }
 
+  await dataStore.updateUser(user.id, { lastLoginAt: new Date().toISOString() });
   const token = await issueUserSession(req, user);
   return res.json({
     token,
@@ -258,8 +273,9 @@ router.post('/login', requireSameOriginOrHeader, async (req, res) => {
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role,
+      role: normalizedRole,
       workspaceId: user.workspaceId,
+      permissions,
     },
   });
 });
@@ -292,7 +308,14 @@ router.post('/2fa/verify', requireSameOriginOrHeader, async (req, res) => {
   if (!user) {
     return res.status(401).json({ message: 'Account not found.' });
   }
+  if (user.status === 'disabled') {
+    return res.status(403).json({
+      message: 'This account has been disabled. Contact a workspace administrator.',
+    });
+  }
 
+  await dataStore.updateUser(user.id, { lastLoginAt: new Date().toISOString() });
+  const permissions = await dataStore.resolveUserPermissions(user.workspaceId, user);
   const token = await issueUserSession(req, user);
   return res.json({
     token,
@@ -300,8 +323,9 @@ router.post('/2fa/verify', requireSameOriginOrHeader, async (req, res) => {
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role,
+      role: normalizeRole(user.role),
       workspaceId: user.workspaceId,
+      permissions,
     },
   });
 });
@@ -349,6 +373,8 @@ router.post('/register', requireSameOriginOrHeader, async (req, res) => {
     team: 'Customer Operations',
   });
 
+  await dataStore.updateUser(user.id, { lastLoginAt: new Date().toISOString() });
+  const permissions = await dataStore.resolveUserPermissions(user.workspaceId, user);
   const token = await issueUserSession(req, user);
   return res.status(201).json({
     message: `Workspace created for ${parsed.data.company}`,
@@ -357,8 +383,9 @@ router.post('/register', requireSameOriginOrHeader, async (req, res) => {
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role,
+      role: normalizeRole(user.role),
       workspaceId: user.workspaceId,
+      permissions,
     },
   });
 });
@@ -456,20 +483,52 @@ router.post('/reset-password', requireSameOriginOrHeader, async (req, res) => {
   if (!user) {
     return res.status(404).json({ message: 'Account not found.' });
   }
+  if (user.status === 'disabled') {
+    return res.status(403).json({
+      message: 'This account has been disabled. Contact a workspace administrator.',
+    });
+  }
   const updated = await dataStore.updateUser(user.id, {
     passwordHash: hashPassword(parsed.data.password),
+    lastLoginAt: new Date().toISOString(),
   });
   await dataStore.revokeAllUserSessions(user.id);
-  const token = await issueUserSession(req, updated || user);
+  const activeUser = updated || user;
+  const permissions = await dataStore.resolveUserPermissions(activeUser.workspaceId, activeUser);
+  const token = await issueUserSession(req, activeUser);
   return res.json({
     token,
     user: {
       id: user.id,
-      name: (updated || user).name,
-      email: (updated || user).email,
-      role: (updated || user).role,
-      workspaceId: (updated || user).workspaceId,
+      name: activeUser.name,
+      email: activeUser.email,
+      role: normalizeRole(activeUser.role),
+      workspaceId: activeUser.workspaceId,
+      permissions,
     },
+  });
+});
+
+router.get('/me', requireAuth, async (req, res) => {
+  const user = await dataStore.findUserById(req.auth!.userId);
+  if (!user) {
+    return res.status(404).json({ message: 'Account not found.' });
+  }
+  if (user.status === 'disabled') {
+    return res.status(403).json({
+      message: 'This account has been disabled. Contact a workspace administrator.',
+    });
+  }
+  const permissions = await dataStore.resolveUserPermissions(user.workspaceId, user);
+  return res.json({
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: normalizeRole(user.role),
+    workspaceId: user.workspaceId,
+    status: 'active',
+    permissions,
+    twoFactorEnabled: Boolean(user.twoFactorEnabled),
   });
 });
 

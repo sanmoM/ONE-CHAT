@@ -8,11 +8,26 @@ const UserSchema = new Schema(
     passwordHash: { type: String, required: true },
     role: { type: String, required: true, default: 'Workspace Owner' },
     workspaceId: { type: String, required: true, default: '' },
+    status: { type: String, enum: ['active', 'disabled'], default: 'active' },
+    useCustomPermissions: { type: Boolean, default: false },
+    permissions: { type: [String], default: [] },
+    lastLoginAt: { type: String, default: '' },
     twoFactorEnabled: { type: Boolean, default: false },
     avatarUrl: { type: String },
   },
   { timestamps: true }
 );
+
+const RolePermissionSchema = new Schema(
+  {
+    workspaceId: { type: String, required: true, index: true },
+    role: { type: String, required: true },
+    permissions: { type: [String], default: [] },
+    updatedAt: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+RolePermissionSchema.index({ workspaceId: 1, role: 1 }, { unique: true });
 
 const SessionSchema = new Schema(
   {
@@ -581,6 +596,8 @@ export const WebhookConfigModel =
   mongoose.models.WebhookConfig || mongoose.model('WebhookConfig', WebhookConfigSchema);
 export const SmtpConfigModel =
   mongoose.models.SmtpConfig || mongoose.model('SmtpConfig', SmtpConfigSchema);
+export const RolePermissionModel =
+  mongoose.models.RolePermission || mongoose.model('RolePermission', RolePermissionSchema);
 export const WidgetConfigModel =
   mongoose.models.WidgetConfig || mongoose.model('WidgetConfig', WidgetConfigSchema);
 export const MessengerConfigModel =

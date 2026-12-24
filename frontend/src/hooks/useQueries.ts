@@ -11,6 +11,7 @@ import {
   settingsApi,
   teamApi,
   telegramApi,
+  usersApi,
   workspaceApi,
 } from '@/services/apiClient';
 import {
@@ -43,6 +44,8 @@ export const queryKeys = {
   smtpConfig: ['smtp-config'] as const,
   widgetConfig: ['widget-config'] as const,
   sessions: ['sessions'] as const,
+  users: ['users'] as const,
+  rolePermissions: ['role-permissions'] as const,
 };
 
 export function useDashboardQuery() {
@@ -51,14 +54,6 @@ export function useDashboardQuery() {
 
 export function useWorkspacesQuery() {
   return useQuery({ queryKey: queryKeys.workspaces, queryFn: workspaceApi.getWorkspaces });
-}
-
-export function useCreateWorkspaceMutation() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: workspaceApi.createWorkspace,
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
-  });
 }
 
 export function useConversationsQuery() {
@@ -807,3 +802,70 @@ export function useDeleteEcommercePaymentMutation() {
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
   });
 }
+
+export function useUsersQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.users,
+    queryFn: usersApi.list,
+    enabled,
+    retry: false,
+  });
+}
+
+export function useCreateUserMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: usersApi.create,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.users });
+      qc.invalidateQueries({ queryKey: queryKeys.agents });
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
+  });
+}
+
+export function useUpdateUserMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: usersApi.update,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.users });
+      qc.invalidateQueries({ queryKey: queryKeys.agents });
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
+  });
+}
+
+export function useDeleteUserMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: usersApi.remove,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.users });
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
+  });
+}
+
+export function useRolePermissionsQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.rolePermissions,
+    queryFn: usersApi.getRolePermissions,
+    enabled,
+    retry: false,
+  });
+}
+
+export function useUpdateRolePermissionsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: usersApi.updateRolePermissions,
+    onSuccess: (updated) => {
+      qc.setQueryData(queryKeys.rolePermissions, updated);
+      qc.invalidateQueries({ queryKey: queryKeys.users });
+      qc.invalidateQueries({ queryKey: queryKeys.agents });
+      qc.invalidateQueries({ queryKey: queryKeys.billingAudit });
+    },
+  });
+}
+

@@ -11,6 +11,16 @@ import {
   type PlanId,
 } from '../lib/plans';
 import {
+  ALL_PERMISSION_KEYS,
+  ALL_PLATFORM_ROLES,
+  DEFAULT_ROLE_PERMISSIONS,
+  isOwnerRole,
+  normalizeRole,
+  type PermissionKey,
+  type PlatformRole,
+  sanitizePermissionList,
+} from '../lib/rbac';
+import {
   AgentModel,
   AiBrainEntryModel,
   AiKnowledgeModel,
@@ -31,6 +41,7 @@ import {
   MessengerWebhookLogModel,
   PasswordResetOtpModel,
   PaymentTransactionModel,
+  RolePermissionModel,
   SessionModel,
   SmtpConfigModel,
   SubscriptionModel,
@@ -167,6 +178,10 @@ export interface StoredUser {
   passwordHash: string;
   role: string;
   workspaceId: string;
+  status?: 'active' | 'disabled';
+  useCustomPermissions?: boolean;
+  permissions?: string[];
+  lastLoginAt?: string;
   twoFactorEnabled: boolean;
   avatarUrl?: string;
 }
@@ -255,6 +270,7 @@ const mem = {
   apiKeys: [] as Array<ApiKeyRecord & { workspaceId: string; keyHash: string }>,
   webhookConfigs: new Map<string, WebhookEndpointConfig>(),
   smtpConfigs: new Map<string, Omit<SmtpConfig, 'password'> & { passwordEncrypted: string }>(),
+  rolePermissions: new Map<string, PermissionKey[]>(),
   widgetConfigs: new Map<string, ChatWidgetConfig>(),
   messengerConfigs: new Map<string, StoredMessengerConfig>(),
   messengerLogs: [] as Array<MessengerWebhookLogEntry & { workspaceId: string }>,
@@ -840,9 +856,32 @@ export const dataStore = {
     return structuredClone(clean);
   },
 
+  async listUsersByWorkspace(workspaceId: string): Promise<StoredUser[]> {
+    if (isMongoConnected()) {
+      const docs = await UserModel.find({ workspaceId })
+        .sort({ createdAt: 1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs) as StoredUser[];
+    }
+    return structuredClone(mem.users.filter((u) => u.workspaceId === workspaceId));
+  },
+
   async updateUser(
     id: string,
-    patch: Partial<Pick<StoredUser, 'name' | 'email' | 'passwordHash' | 'twoFactorEnabled'>>
+    patch: Partial<
+      Pick<
+        StoredUser,
+        | 'name'
+        | 'email'
+        | 'passwordHash'
+        | 'twoFactorEnabled'
+        | 'role'
+        | 'status'
+        | 'useCustomPermissions'
+        | 'permissions'
+        | 'lastLoginAt'
+      >
+    >
   ): Promise<StoredUser | null> {
     if (isMongoConnected()) {
       const doc = await UserModel.findOneAndUpdate({ id }, { $set: patch }, { new: true }).lean<
@@ -854,6 +893,96 @@ export const dataStore = {
     if (idx < 0) return null;
     mem.users[idx] = { ...mem.users[idx], ...patch };
     return structuredClone(mem.users[idx]);
+  },
+
+  async deleteUser(workspaceId: string, id: string): Promise<boolean> {
+    if (isMongoConnected()) {
+      const deleted = await UserModel.findOneAndDelete({ id, workspaceId });
+      if (!deleted) return false;
+      await SessionModel.deleteMany({ userId: id });
+      return true;
+    }
+    const before = mem.users.length;
+    mem.users = mem.users.filter((u) => !(u.id === id && u.workspaceId === workspaceId));
+    if (mem.users.length === before) return false;
+    mem.sessions = mem.sessions.filter((s) => s.userId !== id);
+    return true;
+  },
+
+  async revokeAllSessionsForUser(userId: string): Promise<void> {
+    if (isMongoConnected()) {
+      await SessionModel.deleteMany({ userId });
+      return;
+    }
+    mem.sessions = mem.sessions.filter((s) => s.userId !== userId);
+  },
+
+  async getRolePermissions(workspaceId: string): Promise<Record<PlatformRole, PermissionKey[]>> {
+    const result: Record<PlatformRole, PermissionKey[]> = {
+      'Workspace Owner': [...ALL_PERMISSION_KEYS],
+      Admin: [...DEFAULT_ROLE_PERMISSIONS.Admin],
+      Manager: [...DEFAULT_ROLE_PERMISSIONS.Manager],
+      Supervisor: [...DEFAULT_ROLE_PERMISSIONS.Supervisor],
+      Agent: [...DEFAULT_ROLE_PERMISSIONS.Agent],
+      Analyst: [...DEFAULT_ROLE_PERMISSIONS.Analyst],
+    };
+    if (!workspaceId) return result;
+    if (isMongoConnected()) {
+      const docs = await RolePermissionModel.find({ workspaceId }).lean<Record<string, any>[]>();
+      for (const doc of docs) {
+        const role = normalizeRole(String(doc.role || ''));
+        if (role === 'Workspace Owner') continue;
+        if (Array.isArray(doc.permissions)) {
+          result[role] = sanitizePermissionList(doc.permissions);
+        }
+      }
+      return result;
+    }
+    for (const role of ALL_PLATFORM_ROLES) {
+      if (role === 'Workspace Owner') continue;
+      const saved = mem.rolePermissions.get(`${workspaceId}:${role}`);
+      if (saved) {
+        result[role] = [...saved];
+      }
+    }
+    return result;
+  },
+
+  async updateRolePermissions(
+    workspaceId: string,
+    roleInput: PlatformRole,
+    permissionsInput: string[]
+  ): Promise<Record<PlatformRole, PermissionKey[]>> {
+    const role = normalizeRole(roleInput);
+    if (role === 'Workspace Owner') {
+      return dataStore.getRolePermissions(workspaceId);
+    }
+    const cleanPerms = sanitizePermissionList(permissionsInput);
+    if (isMongoConnected()) {
+      await RolePermissionModel.findOneAndUpdate(
+        { workspaceId, role },
+        { $set: { workspaceId, role, permissions: cleanPerms, updatedAt: new Date().toISOString() } },
+        { upsert: true, new: true }
+      );
+    } else {
+      mem.rolePermissions.set(`${workspaceId}:${role}`, [...cleanPerms]);
+    }
+    return dataStore.getRolePermissions(workspaceId);
+  },
+
+  async resolveUserPermissions(
+    workspaceId: string,
+    user: Pick<StoredUser, 'role' | 'useCustomPermissions' | 'permissions'>
+  ): Promise<PermissionKey[]> {
+    if (isOwnerRole(user.role)) {
+      return [...ALL_PERMISSION_KEYS];
+    }
+    if (user.useCustomPermissions && Array.isArray(user.permissions)) {
+      return sanitizePermissionList(user.permissions);
+    }
+    const matrix = await dataStore.getRolePermissions(workspaceId);
+    const normalized = normalizeRole(user.role);
+    return [...(matrix[normalized] ?? DEFAULT_ROLE_PERMISSIONS[normalized])];
   },
 
   async createSession(session: StoredSession): Promise<StoredSession> {

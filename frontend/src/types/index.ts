@@ -660,3 +660,68 @@ export interface EcommercePaymentRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export type PlatformRole = AgentRole;
+
+export type PermissionKey =
+  | 'dashboard:view'
+  | 'inbox:manage'
+  | 'contacts:manage'
+  | 'channels:configure'
+  | 'ai:manage'
+  | 'ecommerce:manage'
+  | 'analytics:export'
+  | 'team:invite'
+  | 'users:manage'
+  | 'widget:manage'
+  | 'billing:manage'
+  | 'settings:smtp';
+
+export interface PermissionDefinition {
+  id: PermissionKey;
+  label: string;
+  description: string;
+  group: 'Core' | 'Operations' | 'Administration';
+}
+
+export interface PlatformUser {
+  id: string;
+  name: string;
+  email: string;
+  role: PlatformRole;
+  workspaceId: string;
+  status: 'active' | 'disabled';
+  useCustomPermissions: boolean;
+  permissions: PermissionKey[];
+  effectivePermissions: PermissionKey[];
+  lastLoginAt: string;
+  twoFactorEnabled: boolean;
+  avatarUrl: string;
+}
+
+export interface CreatePlatformUserPayload {
+  name: string;
+  email: string;
+  password: string;
+  role: PlatformRole;
+  status: 'active' | 'disabled';
+  useCustomPermissions: boolean;
+  permissions: PermissionKey[];
+}
+
+export interface UpdatePlatformUserPayload {
+  id: string;
+  name?: string;
+  role?: PlatformRole;
+  status?: 'active' | 'disabled';
+  password?: string;
+  useCustomPermissions?: boolean;
+  permissions?: PermissionKey[];
+}
+
+export interface RolePermissionsBundle {
+  catalog: PermissionDefinition[];
+  roles: Record<PlatformRole, PermissionKey[]>;
+  roleOrder: PlatformRole[];
+}
+

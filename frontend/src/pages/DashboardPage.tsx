@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowUpRight, Inbox, Plus, Radio } from 'lucide-react';
+import { ArrowUpRight, Inbox, Radio } from 'lucide-react';
 import {
   useAgentsQuery,
   useBillingAuditQuery,
@@ -37,7 +37,7 @@ export function DashboardPage() {
   );
   const { data: conversations = [] } = useConversationsQuery();
   const { data: agents = [] } = useAgentsQuery();
-  const { setActiveSection, setSelectedConversationId, setOnboardingOpen } = useAppStore();
+  const { setActiveSection, setSelectedConversationId } = useAppStore();
 
   const [range, setRange] = useState<'7d' | '30d'>('7d');
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -106,10 +106,6 @@ export function DashboardPage() {
         </div>
         <div className="flex items-center gap-2.5 flex-wrap shrink-0">
           <DatePicker value={selectedDate} onChange={setSelectedDate} />
-          <Button variant="outline" size="sm" onClick={() => setOnboardingOpen(true)}>
-            <Plus className="h-4 w-4" />
-            New Workspace
-          </Button>
           <Button size="sm" onClick={() => setActiveSection('inbox')}>
             <Inbox className="h-4 w-4" />
             Open Inbox

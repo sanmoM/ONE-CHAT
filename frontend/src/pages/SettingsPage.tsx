@@ -25,6 +25,8 @@ import { isSocketLiveMode } from '@/services/socketClient';
 import { useAppStore } from '@/store/useAppStore';
 import { ActiveSession, ApiKeyRecord, AuditLogEntry } from '@/types';
 import { SmtpSettingsPanel } from '@/components/settings/SmtpSettingsPanel';
+import { UsersRolesPanel } from '@/components/settings/UsersRolesPanel';
+import { hasClientPermission } from '@/lib/rbac';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -185,6 +187,31 @@ export function SettingsPage() {
   const webhookConfig = devSettings?.webhookConfig;
   const activeWebhookUrl = webhookUrlDraft ?? webhookConfig?.url ?? '';
 
+  const canManageUsers = hasClientPermission(currentUser.role, currentUser.permissions, 'users:manage');
+  const canManageSmtp = hasClientPermission(currentUser.role, currentUser.permissions, 'settings:smtp');
+  const canInviteTeam = hasClientPermission(currentUser.role, currentUser.permissions, 'team:invite');
+
+  const availableTabs = useMemo(() => {
+    const allTabs: Array<{ id: typeof settingsTab; label: string; allowed: boolean }> = [
+      { id: 'profile', label: 'My Profile', allowed: true },
+      { id: 'workspace', label: 'Workspace & General', allowed: canManageUsers || canInviteTeam || canManageSmtp },
+      { id: 'users', label: 'Users & Roles', allowed: canManageUsers },
+      { id: 'team', label: 'Team & Permissions', allowed: canManageUsers || canInviteTeam || canManageSmtp },
+      { id: 'notifications', label: 'Notifications', allowed: true },
+      { id: 'smtp', label: 'SMTP Email', allowed: canManageSmtp },
+      { id: 'security', label: 'Security & Sessions', allowed: true },
+      { id: 'audit', label: 'Audit Logs', allowed: canManageSmtp },
+      { id: 'api', label: 'API & Webhooks', allowed: canManageSmtp },
+    ];
+    return allTabs.filter((t) => t.allowed).map(({ id, label }) => ({ id, label }));
+  }, [canManageUsers, canInviteTeam, canManageSmtp]);
+
+  useEffect(() => {
+    if (availableTabs.length > 0 && !availableTabs.some((t) => t.id === settingsTab)) {
+      setSettingsTab(availableTabs[0].id);
+    }
+  }, [availableTabs, settingsTab, setSettingsTab]);
+
   return (
     <div className="p-5 lg:p-6 max-w-6xl mx-auto space-y-6">
       <div>
@@ -192,26 +219,18 @@ export function SettingsPage() {
           Settings, Security & API
         </h2>
         <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-          Configure your profile, workspace policies, role defaults, notifications, SMTP email server, security sessions, audit trail, and API webhooks.
+          Configure your profile, workspace policies, users & role permissions, notifications, SMTP email server, security sessions, audit trail, and API webhooks.
         </p>
       </div>
 
       <UnderlineTabs
         value={settingsTab}
         onChange={setSettingsTab}
-        tabs={[
-          { id: 'profile', label: 'My Profile' },
-          { id: 'workspace', label: 'Workspace & General' },
-          { id: 'team', label: 'Team & Permissions' },
-          { id: 'notifications', label: 'Notifications' },
-          { id: 'smtp', label: 'SMTP Email' },
-          { id: 'security', label: 'Security & Sessions' },
-          { id: 'audit', label: 'Audit Logs' },
-          { id: 'api', label: 'API & Webhooks' },
-        ]}
+        tabs={availableTabs}
       />
 
       <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        {settingsTab === 'users' && <UsersRolesPanel />}
         {settingsTab === 'profile' && (
           <div className="max-w-lg space-y-4">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">

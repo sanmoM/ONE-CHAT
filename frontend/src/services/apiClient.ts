@@ -20,6 +20,7 @@ import {
   ContactIdentity,
   Conversation,
   ConversationStatus,
+  CreatePlatformUserPayload,
   DashboardMetrics,
   EcommerceOrder,
   EcommerceOrderPaymentStatus,
@@ -34,11 +35,16 @@ import {
   MessengerServerState,
   NgrokStatus,
   PaymentTransaction,
+  PermissionKey,
+  PlatformRole,
+  PlatformUser,
+  RolePermissionsBundle,
   SmtpConfigUpdatePayload,
   SmtpPublicConfig,
   SubscriptionState,
   Team,
   TelegramServerState,
+  UpdatePlatformUserPayload,
   WebhookEndpointConfig,
   Workspace,
 } from '@/types';
@@ -138,7 +144,14 @@ export const authApi = {
   }): Promise<{
     token: string;
     requiresTwoFactor: boolean;
-    user: { id: string; name: string; email: string; role: string; workspaceId: string };
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      role: string;
+      workspaceId: string;
+      permissions?: string[];
+    };
   }> => httpClient.post('/auth/setup', payload).then((r) => r.data),
   login: (payload: {
     email: string;
@@ -147,7 +160,14 @@ export const authApi = {
   }): Promise<{
     token: string;
     requiresTwoFactor: boolean;
-    user: { id: string; name: string; email: string; role?: string; workspaceId?: string };
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      role?: string;
+      workspaceId?: string;
+      permissions?: string[];
+    };
   }> => httpClient.post('/auth/login', payload).then((r) => r.data),
   register: (payload: {
     fullName: string;
@@ -157,14 +177,28 @@ export const authApi = {
   }): Promise<{
     message: string;
     token?: string;
-    user?: { id: string; name: string; email: string; role?: string; workspaceId: string };
+    user?: {
+      id: string;
+      name: string;
+      email: string;
+      role?: string;
+      workspaceId: string;
+      permissions?: string[];
+    };
   }> => httpClient.post('/auth/register', payload).then((r) => r.data),
   verifyTwoFactor: (
     code: string,
     challengeToken?: string
   ): Promise<{
     token: string;
-    user?: { id: string; name: string; email: string; role?: string; workspaceId?: string };
+    user?: {
+      id: string;
+      name: string;
+      email: string;
+      role?: string;
+      workspaceId?: string;
+      permissions?: string[];
+    };
   }> => httpClient.post('/auth/2fa/verify', { code, challengeToken }).then((r) => r.data),
   forgotPassword: (
     email: string
@@ -187,16 +221,52 @@ export const authApi = {
     password: string;
   }): Promise<{
     token: string;
-    user: { id: string; name: string; email: string; workspaceId: string };
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      role?: string;
+      workspaceId: string;
+      permissions?: string[];
+    };
   }> => httpClient.post('/auth/reset-password', payload).then((r) => r.data),
+  me: (): Promise<{
+    id: string;
+    name: string;
+    email: string;
+    role: PlatformRole;
+    workspaceId: string;
+    status: 'active' | 'disabled';
+    permissions: PermissionKey[];
+    twoFactorEnabled: boolean;
+  }> => httpClient.get('/auth/me').then((r) => r.data),
   logout: (): Promise<{ ok: boolean }> => httpClient.post('/auth/logout').then((r) => r.data),
+};
+
+export const usersApi = {
+  list: () => httpClient.get<PlatformUser[]>('/users').then((r) => r.data),
+  create: (payload: CreatePlatformUserPayload) =>
+    httpClient.post<PlatformUser>('/users', payload).then((r) => r.data),
+  update: (payload: UpdatePlatformUserPayload) => {
+    const { id, ...body } = payload;
+    return httpClient.patch<PlatformUser>(`/users/${encodeURIComponent(id)}`, body).then((r) => r.data);
+  },
+  remove: (id: string) =>
+    httpClient.delete<{ ok: boolean }>(`/users/${encodeURIComponent(id)}`).then((r) => r.data),
+  getRolePermissions: () =>
+    httpClient.get<RolePermissionsBundle>('/roles/permissions').then((r) => r.data),
+  updateRolePermissions: (payload: { role: PlatformRole; permissions: PermissionKey[] }) =>
+    httpClient
+      .put<RolePermissionsBundle>(
+        `/roles/${encodeURIComponent(payload.role)}/permissions`,
+        { permissions: payload.permissions }
+      )
+      .then((r) => r.data),
 };
 
 export const workspaceApi = {
   getDashboard: () => httpClient.get<DashboardMetrics>('/analytics/overview').then((r) => r.data),
   getWorkspaces: () => httpClient.get<Workspace[]>('/workspaces').then((r) => r.data),
-  createWorkspace: (payload: Omit<Workspace, 'id' | 'memberCount'>) =>
-    httpClient.post<Workspace>('/workspaces', payload).then((r) => r.data),
 };
 
 export const messengerApi = {

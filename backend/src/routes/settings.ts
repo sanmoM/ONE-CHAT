@@ -1,7 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getChannelEntitlements } from '../lib/plans';
-import { getWorkspaceId, requireAuth, requireSameOriginOrHeader } from '../middleware/auth';
+import {
+  getWorkspaceId,
+  requireAuth,
+  requirePermission,
+  requireSameOriginOrHeader,
+} from '../middleware/auth';
 import { sendSmtpTestEmail, validateSafeSmtpHost } from '../services/emailService';
 import { dataStore } from '../store/dataStore';
 
@@ -163,29 +168,18 @@ const smtpTestSchema = z.object({
   fromEmail: z.string().trim().max(200).optional(),
 });
 
-function canManageSmtp(role: string | undefined): boolean {
-  const normalized = String(role || '').trim().toLowerCase();
-  return (
-    normalized === 'workspace owner' ||
-    normalized === 'owner' ||
-    normalized === 'admin' ||
-    normalized === 'super admin'
-  );
-}
-
-router.get('/smtp', requireAuth, async (req, res) => {
-  if (!canManageSmtp(req.auth?.role)) {
-    return res.status(403).json({ message: 'Only workspace owners or admins can view SMTP settings.' });
-  }
+router.get('/smtp', requireAuth, requirePermission('settings:smtp'), async (req, res) => {
   const workspaceId = getWorkspaceId(req);
   const config = await dataStore.getSmtpPublicConfig(workspaceId);
   return res.json(config);
 });
 
-router.put('/smtp', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-  if (!canManageSmtp(req.auth?.role)) {
-    return res.status(403).json({ message: 'Only workspace owners or admins can update SMTP settings.' });
-  }
+router.put(
+  '/smtp',
+  requireAuth,
+  requireSameOriginOrHeader,
+  requirePermission('settings:smtp'),
+  async (req, res) => {
   const parsed = smtpConfigSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid SMTP configuration.' });
@@ -255,10 +249,12 @@ router.put('/smtp', requireAuth, requireSameOriginOrHeader, async (req, res) => 
   return res.json(updated);
 });
 
-router.post('/smtp/test', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-  if (!canManageSmtp(req.auth?.role)) {
-    return res.status(403).json({ message: 'Only workspace owners or admins can send SMTP test emails.' });
-  }
+router.post(
+  '/smtp/test',
+  requireAuth,
+  requireSameOriginOrHeader,
+  requirePermission('settings:smtp'),
+  async (req, res) => {
   const parsed = smtpTestSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid test email request.' });

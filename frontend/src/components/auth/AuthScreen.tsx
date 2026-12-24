@@ -74,7 +74,6 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
     theme,
     toggleTheme,
     pushToast,
-    setOnboardingOpen,
   } = useAppStore();
 
   const [showPass, setShowPass] = useState(false);
@@ -215,7 +214,14 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
         setActiveWorkspaceId(res.user.workspaceId);
       }
       setRequiresSetup(false);
-      signInDemo(res.user.email, res.user.name, res.token, res.user.id);
+      signInDemo(
+        res.user.email,
+        res.user.name,
+        res.token,
+        res.user.id,
+        res.user.role,
+        res.user.permissions
+      );
       pushToast({
         title: 'Workspace owner account created',
         description: `Signed in as ${res.user.name}`,
@@ -247,7 +253,14 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
       if (res.user.workspaceId) {
         setActiveWorkspaceId(res.user.workspaceId);
       }
-      signInDemo(res.user.email || values.email, res.user.name, res.token, res.user.id);
+      signInDemo(
+        res.user.email || values.email,
+        res.user.name,
+        res.token,
+        res.user.id,
+        res.user.role,
+        res.user.permissions
+      );
       pushToast({
         title: 'Signed in to RelayDesk',
         description: `Welcome back, ${res.user.name || values.email}`,
@@ -272,7 +285,9 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
         res.user?.email || pendingEmail,
         res.user?.name,
         res.token,
-        res.user?.id
+        res.user?.id,
+        res.user?.role,
+        res.user?.permissions
       );
       pushToast({
         title: '2FA verified',
@@ -301,11 +316,12 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
           res.user?.email || values.email,
           res.user?.name || values.fullName,
           res.token,
-          res.user?.id
+          res.user?.id,
+          res.user?.role,
+          res.user?.permissions
         );
-        setOnboardingOpen(true);
         pushToast({
-          title: 'Workspace created',
+          title: 'Account created',
           description: res.message,
           variant: 'success',
         });
@@ -404,7 +420,14 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
       if (res.user.workspaceId) {
         setActiveWorkspaceId(res.user.workspaceId);
       }
-      signInDemo(res.user.email, res.user.name, res.token, res.user.id);
+      signInDemo(
+        res.user.email,
+        res.user.name,
+        res.token,
+        res.user.id,
+        res.user.role,
+        res.user.permissions
+      );
       pushToast({
         title: 'Password updated',
         description: 'Your password has been reset and you are signed in.',

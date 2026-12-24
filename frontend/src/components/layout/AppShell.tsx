@@ -4,7 +4,6 @@ import {
   Bell,
   BellRing,
   Bot,
-  Building2,
   CheckCheck,
   ChevronDown,
   CreditCard,
@@ -18,7 +17,6 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
   Radio,
   Search,
   Settings,
@@ -36,9 +34,9 @@ import {
   useChannelsQuery,
   useContactsQuery,
   useConversationsQuery,
-  useWorkspacesQuery,
 } from '@/hooks/useQueries';
 import { getChannelEntitlements, getPlanDefinition } from '@/lib/plans';
+import { hasClientPermission, SECTION_PERMISSION_MAP } from '@/lib/rbac';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
@@ -85,13 +83,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setSidebarCollapsed,
     mobileNavOpen,
     setMobileNavOpen,
-    activeWorkspaceId,
-    setActiveWorkspaceId,
     currentUser,
     setCurrentUserAvailability,
     signOut,
-    setOnboardingOpen,
-    setWorkspaceSelectorOpen,
     commandPaletteOpen,
     setCommandPaletteOpen,
     setSelectedConversationId,
@@ -100,7 +94,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     markAllNotificationsRead,
   } = useAppStore();
 
-  const { data: workspaces = [] } = useWorkspacesQuery();
   const conversationsQuery = useConversationsQuery();
   const conversations = conversationsQuery.data ?? [];
   const { data: contacts = [] } = useContactsQuery();
@@ -150,15 +143,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [conversations, conversationsQuery.isSuccess, contacts]);
 
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (item.id === 'settings') return true;
+    const reqPerm = SECTION_PERMISSION_MAP[item.id];
+    if (!reqPerm) return true;
+    if (!currentUser.role) return true;
+    return hasClientPermission(currentUser.role, currentUser.permissions, reqPerm);
+  });
+
   const unreadTotal = conversations.reduce((sum, c) => sum + c.unreadCount, 0);
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
   const currentNav = NAV_ITEMS.find((n) => n.id === activeSection) ?? NAV_ITEMS[0];
-  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
 
   const groups: Array<NavItem['group']> = ['Workspace', 'Operations', 'Administration'];
 
   const q = cmdSearch.trim().toLowerCase();
-  const matchedNav = NAV_ITEMS.filter((item) => item.label.toLowerCase().includes(q));
+  const matchedNav = visibleNavItems.filter((item) => item.label.toLowerCase().includes(q));
   const matchedConversations = q
     ? conversations.filter(
         (c) =>
@@ -215,42 +215,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
       </div>
 
-      {/* Workspace Switcher */}
-      {(!sidebarCollapsed || isMobile) && (
-        <div className="px-3 pt-3 pb-2 border-b border-slate-100 dark:border-slate-800/80">
-          <div className="flex items-center gap-1.5">
-            <select
-              aria-label="Active workspace"
-              value={activeWorkspaceId || activeWorkspace?.id || ''}
-              onChange={(e) => setActiveWorkspaceId(e.target.value)}
-              className="flex-1 h-8 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-            >
-              {workspaces.length === 0 ? (
-                <option value="">No workspace</option>
-              ) : (
-                workspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.name}
-                  </option>
-                ))
-              )}
-            </select>
-            <button
-              type="button"
-              onClick={() => setOnboardingOpen(true)}
-              title="Create workspace"
-              aria-label="Create new workspace"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Navigation Links */}
       <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
-        {groups.map((group) => (
+        {groups.map((group) => {
+          const groupItems = visibleNavItems.filter((item) => item.group === group);
+          if (groupItems.length === 0) return null;
+          return (
           <div key={group}>
             {(!sidebarCollapsed || isMobile) && (
               <p className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
@@ -258,7 +228,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </p>
             )}
             <div className="space-y-0.5">
-              {NAV_ITEMS.filter((item) => item.group === group).map((item) => {
+              {groupItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
                 return (
@@ -303,26 +273,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               })}
             </div>
           </div>
-        ))}
+          );
+        })}
       </nav>
 
-      {/* Bottom Workspace Quick Switch */}
+      {/* Bottom Plan Quick Link */}
       {(!sidebarCollapsed || isMobile) && (
         <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
           <button
             type="button"
-            onClick={() => setWorkspaceSelectorOpen(true)}
+            onClick={() => setActiveSection('billing')}
             className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <span className="flex items-center gap-2 truncate">
-              <Building2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <CreditCard className="h-3.5 w-3.5 text-slate-400 shrink-0" />
               <span className="truncate">
                 {billingData && !channelEntitlements.packageActive
                   ? 'No Active Plan'
-                  : `${getPlanDefinition(billingData?.subscription.planId ?? activeWorkspace?.plan).name} Plan`}
+                  : `${getPlanDefinition(billingData?.subscription.planId ?? 'Starter').name} Plan`}
               </span>
             </span>
-            <span className="text-blue-600 dark:text-blue-400 shrink-0">Switch</span>
+            <span className="text-blue-600 dark:text-blue-400 shrink-0">Plans</span>
           </button>
         </div>
       )}
@@ -365,16 +336,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="h-4 w-4" />
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
-              <button
-                type="button"
-                onClick={() => setWorkspaceSelectorOpen(true)}
-                className="hidden sm:inline text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 truncate cursor-pointer"
-              >
-                {activeWorkspace?.name ?? 'Workspace'}
-              </button>
-              <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
-                /
-              </span>
               <h1 className="font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {currentNav.label}
               </h1>
@@ -564,6 +525,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       {currentUser.name || currentUser.email || 'Account'}
                     </p>
                     <p className="text-[11px] text-slate-500 truncate">{currentUser.email}</p>
+                    {currentUser.role && (
+                      <p className="mt-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400 truncate">
+                        {currentUser.role}
+                      </p>
+                    )}
                   </div>
                   <DropdownItem
                     onClick={() => {
@@ -582,14 +548,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     }}
                   >
                     <ShieldCheck className="h-3.5 w-3.5" /> Security, 2FA & Sessions
-                  </DropdownItem>
-                  <DropdownItem
-                    onClick={() => {
-                      setWorkspaceSelectorOpen(true);
-                      close();
-                    }}
-                  >
-                    <Building2 className="h-3.5 w-3.5" /> Switch Workspace
                   </DropdownItem>
                   <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                   <DropdownItem

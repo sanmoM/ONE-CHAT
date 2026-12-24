@@ -96,6 +96,8 @@ export function TeamPage() {
   const createTeam = useCreateTeamMutation();
   const updateTeam = useUpdateTeamMutation();
   const pushToast = useAppStore((s) => s.pushToast);
+  const setActiveSection = useAppStore((s) => s.setActiveSection);
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab);
 
   const [activeTab, setActiveTab] = useState<'agents' | 'teams' | 'permissions'>('agents');
   const [search, setSearch] = useState('');
@@ -363,10 +365,21 @@ export function TeamPage() {
             Organize routing teams, balance agent seat capacity, and configure workspace role permissions.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Button variant="outline" size="sm" onClick={() => setCreateTeamOpen(true)}>
             <Plus className="h-4 w-4" />
             Create Team
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setSettingsTab('users');
+              setActiveSection('settings');
+            }}
+          >
+            <ShieldCheck className="h-4 w-4" />
+            Users & Roles
           </Button>
           <Button
             size="sm"

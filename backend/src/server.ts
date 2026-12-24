@@ -19,6 +19,7 @@ import { createNgrokRouter } from './routes/ngrok';
 import settingsRouter from './routes/settings';
 import { createTeamRouter } from './routes/team';
 import { registerTelegramRoutes } from './routes/telegram';
+import usersRouter from './routes/users';
 import workspacesRouter from './routes/workspaces';
 import { getNgrokStatus, initNgrokFromEnv, stopNgrokTunnel } from './services/ngrokTunnel';
 
@@ -120,6 +121,7 @@ async function startServer() {
   // Core SaaS REST API (/api/v1/*)
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1', workspacesRouter);
+  app.use('/api/v1', usersRouter);
   app.use('/api/v1/channels', channelsRouter);
   app.use('/api/v1/inbox', createInboxRouter(io));
   app.use('/api/v1/contacts', contactsRouter);
