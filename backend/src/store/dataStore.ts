@@ -298,8 +298,8 @@ function createDefaultEcommerceConfig(): EcommerceConfig {
     enabled: true,
     storeName: '',
     storeUrl: '',
-    platform: 'custom',
-    apiBaseUrl: 'http://192.168.1.4:9000/api/products',
+    platform: 'manual',
+    apiBaseUrl: '',
     apiKey: '',
     apiSecret: '',
     currency: 'BDT',
@@ -308,279 +308,16 @@ function createDefaultEcommerceConfig(): EcommerceConfig {
     cashOnDelivery: true,
     autoConfirmOrders: true,
     autoReduceStock: true,
-    advancePaymentNumber: '01870988047',
+    advancePaymentNumber: '',
     paymentApiUrl: '',
     paymentApiKey: '',
     paymentApis: [],
     lastPaymentSyncAt: '',
     lastPaymentSyncStatus: '',
     lastSyncedAt: '',
-    lastSyncStatus:
-      'Private local-network URL configured (192.168.1.4:9000). Use a public HTTPS URL (e.g. Cloudflare Tunnel or ngrok) to sync live from the cloud.',
+    lastSyncStatus: '',
     updatedAt: new Date().toISOString(),
   };
-}
-
-function createDemoEcommerceProducts(): Array<Omit<EcommerceProduct, 'id' | 'updatedAt'>> {
-  return [
-    {
-      sku: 'HD-BLK-01',
-      name: 'Premium Black Hoodie',
-      description: 'Heavyweight 320 GSM brushed cotton fleece hoodie with adjustable drawstring hood and kangaroo pocket.',
-      category: 'Fashion',
-      price: 1500,
-      salePrice: 1250,
-      currency: 'BDT',
-      stock: 25,
-      unit: 'pcs',
-      variants: ['M', 'L', 'XL'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['hoodie', 'হুডি', 'black hoodie', 'kalo hoodie', 'শীতের হুডি', 'winter jacket'],
-      active: true,
-      source: 'import',
-    },
-    {
-      sku: 'EB-PRO-02',
-      name: 'Wireless Earbuds Pro (ANC)',
-      description: 'Active noise cancelling TWS Bluetooth 5.3 earbuds with 24-hour charging case and crisp bass.',
-      category: 'Electronics',
-      price: 2200,
-      salePrice: 1850,
-      currency: 'BDT',
-      stock: 14,
-      unit: 'pcs',
-      variants: ['White', 'Black'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['earbuds', 'airpods', 'ইয়ারবাড', 'এয়ারপড', 'bluetooth headphone', 'tws'],
-      active: true,
-      source: 'import',
-    },
-    {
-      sku: 'PJ-COT-03',
-      name: 'Classic Cotton Panjabi',
-      description: 'Breathable 100% Egyptian cotton slim-fit panjabi with subtle embroidered collar for festive and daily wear.',
-      category: 'Fashion',
-      price: 1800,
-      salePrice: 1490,
-      currency: 'BDT',
-      stock: 18,
-      unit: 'pcs',
-      variants: ['38', '40', '42', '44'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['panjabi', 'পাঞ্জাবি', 'cotton panjabi', 'eid panjabi', 'white panjabi', 'সাদা পাঞ্জাবি'],
-      active: true,
-      source: 'import',
-    },
-    {
-      sku: 'SW-ULT-04',
-      name: 'Smart Watch Ultra 2',
-      description: 'AMOLED display smartwatch with Bluetooth calling, heart-rate and SpO2 monitor, IP68 water resistance.',
-      category: 'Gadgets',
-      price: 3500,
-      salePrice: 2950,
-      currency: 'BDT',
-      stock: 4,
-      unit: 'pcs',
-      variants: ['Black', 'Orange', 'Silver'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['smart watch', 'smartwatch', 'ঘড়ি', 'স্মার্ট ওয়াচ', 'watch', 'fitness tracker'],
-      active: true,
-      source: 'import',
-    },
-    {
-      sku: 'WL-LTH-05',
-      name: 'Genuine Leather Wallet',
-      description: 'Handcrafted full-grain cowhide bi-fold wallet with 8 card slots, ID window, and double cash compartment.',
-      category: 'Accessories',
-      price: 950,
-      salePrice: 790,
-      currency: 'BDT',
-      stock: 35,
-      unit: 'pcs',
-      variants: ['Brown', 'Black'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['wallet', 'মানিব্যাগ', 'leather wallet', 'money bag', 'চামড়ার মানিব্যাগ'],
-      active: true,
-      source: 'import',
-    },
-    {
-      sku: 'SH-RUN-06',
-      name: "Men's Running Sneakers",
-      description: 'Lightweight breathable mesh running shoes with cushioned EVA sole for everyday comfort and gym use.',
-      category: 'Footwear',
-      price: 2800,
-      salePrice: null,
-      currency: 'BDT',
-      stock: 9,
-      unit: 'pairs',
-      variants: ['40', '41', '42', '43'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['shoes', 'sneaker', 'জুতা', 'running shoe', 'sports shoe', 'স্নিকার্স'],
-      active: true,
-      source: 'import',
-    },
-    {
-      sku: 'HN-SUN-07',
-      name: 'Organic Honey (Sundarban 500g)',
-      description: '100% raw, unfiltered Sundarban natural honey collected directly from local honey hunters.',
-      category: 'Grocery',
-      price: 900,
-      salePrice: 750,
-      currency: 'BDT',
-      stock: 30,
-      unit: 'jars',
-      variants: ['500g', '1kg'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['honey', 'মধু', 'sundarban honey', 'সুন্দরবনের মধু', 'organic honey', 'modhu'],
-      active: true,
-      source: 'import',
-    },
-    {
-      sku: 'KB-MEC-08',
-      name: 'Mechanical Gaming Keyboard',
-      description: 'Compact 87-key TKL mechanical keyboard with RGB backlighting, hot-swappable switches, and braided USB-C cable.',
-      category: 'Electronics',
-      price: 3200,
-      salePrice: null,
-      currency: 'BDT',
-      stock: 0,
-      unit: 'pcs',
-      variants: ['Blue Switch', 'Red Switch'],
-      imageUrl: '',
-      productUrl: '',
-      keywords: ['keyboard', 'কীবোর্ড', 'gaming keyboard', 'mechanical keyboard', 'rgb keyboard'],
-      active: true,
-      source: 'import',
-    },
-  ];
-}
-
-function createDemoEcommercePayments(): Array<
-  Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
-> {
-  const now = Date.now();
-  const hoursAgo = (h: number) => new Date(now - h * 3600 * 1000).toISOString();
-  return [
-    {
-      paymentId: 'PAY-BK-1001',
-      orderNumber: 'ORD-DEMO-101',
-      customerName: 'Rahim Uddin',
-      customerPhone: '01711223344',
-      amount: 1310,
-      currency: 'BDT',
-      method: 'bKash',
-      status: 'Paid',
-      reference: 'Sent to 01870988047',
-      note: 'Advance payment for Premium Black Hoodie (L)',
-      source: 'demo',
-      paidAt: hoursAgo(2),
-    },
-    {
-      paymentId: 'PAY-NG-1002',
-      orderNumber: 'ORD-DEMO-102',
-      customerName: 'Nusrat Jahan',
-      customerPhone: '01822334455',
-      amount: 1910,
-      currency: 'BDT',
-      method: 'Nagad',
-      status: 'Paid',
-      reference: 'Sent to 01870988047',
-      note: 'Full payment for Wireless Earbuds Pro (ANC)',
-      source: 'demo',
-      paidAt: hoursAgo(6),
-    },
-    {
-      paymentId: 'PAY-RK-1003',
-      orderNumber: 'ORD-DEMO-103',
-      customerName: 'Tanvir Hasan',
-      customerPhone: '01933445566',
-      amount: 3070,
-      currency: 'BDT',
-      method: 'Rocket',
-      status: 'Pending',
-      reference: 'Sent to 01870988047',
-      note: 'Awaiting manual verification for Smart Watch Ultra 2',
-      source: 'demo',
-      paidAt: hoursAgo(12),
-    },
-    {
-      paymentId: 'PAY-CD-1004',
-      orderNumber: 'ORD-DEMO-104',
-      customerName: 'Farhana Akter',
-      customerPhone: '01644556677',
-      amount: 2860,
-      currency: 'BDT',
-      method: 'Card',
-      status: 'Paid',
-      reference: 'Visa ending 4242',
-      note: "Men's Running Sneakers (Size 41)",
-      source: 'demo',
-      paidAt: hoursAgo(24),
-    },
-    {
-      paymentId: 'PAY-BK-1005',
-      orderNumber: 'ORD-DEMO-105',
-      customerName: 'Sajib Ahmed',
-      customerPhone: '01555667788',
-      amount: 850,
-      currency: 'BDT',
-      method: 'bKash',
-      status: 'Refunded',
-      reference: 'Refunded via 01870988047',
-      note: 'Order cancelled — refund sent back to customer',
-      source: 'demo',
-      paidAt: hoursAgo(38),
-    },
-    {
-      paymentId: 'PAY-NG-1006',
-      orderNumber: 'ORD-DEMO-106',
-      customerName: 'Mehedi Karim',
-      customerPhone: '01766778899',
-      amount: 1550,
-      currency: 'BDT',
-      method: 'Nagad',
-      status: 'Failed',
-      reference: 'Gateway timeout',
-      note: 'Payment attempt failed, customer requested retry',
-      source: 'demo',
-      paidAt: hoursAgo(50),
-    },
-    {
-      paymentId: 'PAY-BN-1007',
-      orderNumber: 'ORD-DEMO-107',
-      customerName: 'Sadia Islam',
-      customerPhone: '01877889900',
-      amount: 4500,
-      currency: 'BDT',
-      method: 'Bank',
-      status: 'Paid',
-      reference: 'City Bank Transfer #CB9921',
-      note: 'Bulk order of Classic Cotton Panjabi (3 pcs)',
-      source: 'demo',
-      paidAt: hoursAgo(72),
-    },
-    {
-      paymentId: 'PAY-BK-1008',
-      orderNumber: 'ORD-DEMO-108',
-      customerName: 'Ariful Haque',
-      customerPhone: '01988990011',
-      amount: 2560,
-      currency: 'BDT',
-      method: 'bKash',
-      status: 'Paid',
-      reference: 'Sent to 01870988047',
-      note: 'Two hoodies delivered to Mirpur, Dhaka',
-      source: 'demo',
-      paidAt: hoursAgo(96),
-    },
-  ];
 }
 
 function maskSecret(val?: string): string {
@@ -664,7 +401,7 @@ export function toPublicEcommerceConfig(cfg: EcommerceConfig): EcommercePublicCo
     cashOnDelivery: cfg.cashOnDelivery !== false,
     autoConfirmOrders: cfg.autoConfirmOrders !== false,
     autoReduceStock: cfg.autoReduceStock !== false,
-    advancePaymentNumber: (cfg.advancePaymentNumber || '01870988047').trim(),
+    advancePaymentNumber: (cfg.advancePaymentNumber || '').trim(),
     paymentApiUrl: cfg.paymentApiUrl || '',
     hasPaymentApiKey: Boolean(cfg.paymentApiKey && cfg.paymentApiKey.trim()),
     maskedPaymentApiKey: maskSecret(cfg.paymentApiKey),
@@ -794,20 +531,6 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
       if (!mem.ecommerceConfigs.has(workspaceId)) {
         mem.ecommerceConfigs.set(workspaceId, createDefaultEcommerceConfig());
       }
-      const nowIso = new Date().toISOString();
-      const demoPayments = createDemoEcommercePayments();
-      demoPayments.forEach((pay, idx) => {
-        const id = `pay_demo_${idx + 1}_${workspaceId}`;
-        if (!mem.ecommercePayments.some((item) => item.workspaceId === workspaceId && item.id === id)) {
-          mem.ecommercePayments.push({
-            ...pay,
-            id,
-            workspaceId,
-            createdAt: pay.paidAt,
-            updatedAt: nowIso,
-          });
-        }
-      });
     }
     return;
   }
@@ -858,15 +581,8 @@ async function ensureWorkspaceDefaults(workspaceId: string): Promise<void> {
       { $setOnInsert: { workspaceId, ...createDefaultEcommerceConfig(), updatedAt: nowIso } },
       { upsert: true }
     );
-    const demoPayDocs = createDemoEcommercePayments().map((pay, idx) => ({
-      ...pay,
-      id: `pay_demo_${idx + 1}_${workspaceId}`,
-      workspaceId,
-      createdAt: pay.paidAt,
-      updatedAt: nowIso,
-    }));
-    await EcommercePaymentRecordModel.insertMany(demoPayDocs, { ordered: false }).catch(() => {});
   }
+  await EcommercePaymentRecordModel.deleteMany({ workspaceId, source: 'demo' }).catch(() => {});
 
   await AiBrainEntryModel.deleteMany({
     workspaceId,
@@ -4503,7 +4219,7 @@ export const dataStore = {
       };
       return {
         ...merged,
-        advancePaymentNumber: merged.advancePaymentNumber?.trim() || '01870988047',
+        advancePaymentNumber: (merged.advancePaymentNumber || '').trim(),
         paymentApiKey: decryptSecret(merged.paymentApiKey || ''),
         paymentApis: normalizeStoredPaymentApis(merged.paymentApis),
       };
@@ -4514,7 +4230,7 @@ export const dataStore = {
     }
     return {
       ...structuredClone(existing),
-      advancePaymentNumber: existing.advancePaymentNumber?.trim() || '01870988047',
+      advancePaymentNumber: (existing.advancePaymentNumber || '').trim(),
       paymentApiKey: decryptSecret(existing.paymentApiKey || ''),
       paymentApis: normalizeStoredPaymentApis(existing.paymentApis),
     };
@@ -4566,7 +4282,7 @@ export const dataStore = {
       advancePaymentNumber:
         patch.advancePaymentNumber !== undefined
           ? patch.advancePaymentNumber.trim()
-          : current.advancePaymentNumber || '01870988047',
+          : (current.advancePaymentNumber || '').trim(),
       paymentApiUrl:
         patch.paymentApiUrl !== undefined ? patch.paymentApiUrl : current.paymentApiUrl || '',
       paymentApiKey: patch.clearPaymentApiKey
@@ -4864,20 +4580,7 @@ export const dataStore = {
     return { created, updated };
   },
 
-  async seedDemoEcommerceProducts(
-    workspaceId: string
-  ): Promise<{ created: number; updated: number; total: number; config: EcommerceConfig }> {
-    await ensureWorkspaceDefaults(workspaceId);
-    const demoProducts = createDemoEcommerceProducts();
-    const summary = await this.bulkUpsertEcommerceProducts(workspaceId, demoProducts);
-    const current = await this.getEcommerceConfig(workspaceId);
-    const config = await this.updateEcommerceConfig(workspaceId, {
-      enabled: true,
-      storeName: current.storeName?.trim() || 'Demo Fashion & Tech Store',
-      currency: current.currency || 'BDT',
-    });
-    return { ...summary, total: demoProducts.length, config };
-  },
+
 
   async listEcommerceOrders(workspaceId: string): Promise<EcommerceOrder[]> {
     if (isMongoConnected()) {
@@ -5475,14 +5178,7 @@ export const dataStore = {
     return { created, updated };
   },
 
-  async seedDemoEcommercePayments(
-    workspaceId: string
-  ): Promise<{ created: number; updated: number; total: number }> {
-    await ensureWorkspaceDefaults(workspaceId);
-    const demoPayments = createDemoEcommercePayments();
-    const summary = await this.bulkUpsertEcommercePayments(workspaceId, demoPayments);
-    return { ...summary, total: demoPayments.length };
-  },
+
 
   async deleteEcommercePayment(workspaceId: string, id: string): Promise<void> {
     if (isMongoConnected()) {

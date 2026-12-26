@@ -533,7 +533,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
         })
       : existingProfile;
 
-  const advancePaymentNumber = (ecommerceConfig.advancePaymentNumber || '01870988047').trim();
+  const advancePaymentNumber = (ecommerceConfig.advancePaymentNumber || '').trim();
   const customerOrders = await dataStore.listActiveOrdersForCustomer(workspaceId, {
     conversationId: conversation.id,
     contactId,
@@ -1535,7 +1535,7 @@ export async function generateConversationSuggestions(params: {
         )
       : '';
 
-  const advancePaymentNumber = (ecommerceConfig.advancePaymentNumber || '01870988047').trim();
+  const advancePaymentNumber = (ecommerceConfig.advancePaymentNumber || '').trim();
   const promptText = [
     `Tone: ${settings.tone}`,
     `Channel: ${conversation.channel} | Customer: ${contactName}`,

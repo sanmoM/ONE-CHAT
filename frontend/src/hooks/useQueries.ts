@@ -723,13 +723,7 @@ export function useImportEcommerceProductsMutation() {
   });
 }
 
-export function useSeedDemoEcommerceProductsMutation() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ecommerceApi.seedDemoProducts,
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
-  });
-}
+
 
 export function useCreateEcommerceOrderMutation() {
   const qc = useQueryClient();
@@ -779,13 +773,7 @@ export function useCreateEcommercePaymentMutation() {
   });
 }
 
-export function useSeedDemoEcommercePaymentsMutation() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ecommerceApi.seedDemoPayments,
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
-  });
-}
+
 
 export function useCreatePaymentApiMutation() {
   const qc = useQueryClient();

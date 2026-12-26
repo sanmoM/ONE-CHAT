@@ -74,7 +74,7 @@ interface AppState {
   setAuthToken: (token: string | null) => void;
   authMode: AuthScreenMode;
   setAuthMode: (mode: AuthScreenMode) => void;
-  signInDemo: (
+  signIn: (
     email?: string,
     name?: string,
     token?: string,
@@ -158,7 +158,7 @@ export const useAppStore = create<AppState>()(
       setAuthToken: (authToken) => set({ authToken }),
       authMode: 'login',
       setAuthMode: (authMode) => set({ authMode }),
-      signInDemo: (email, name, token, id, role, permissions) =>
+      signIn: (email, name, token, id, role, permissions) =>
         set((state) => ({
           isAuthenticated: true,
           authToken: token ?? state.authToken,

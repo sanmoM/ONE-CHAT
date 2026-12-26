@@ -279,24 +279,7 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     return res.status(201).json({ ok: true, total: mapped.length, ...summary });
   });
 
-  router.post('/seed-demo', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-    const workspaceId = getWorkspaceId(req);
-    const result = await dataStore.seedDemoEcommerceProducts(workspaceId);
-    await dataStore.addAuditLog(workspaceId, {
-      actor: req.auth!.name,
-      action: 'Loaded demo ecommerce products',
-      target: `${result.created} added, ${result.updated} updated`,
-      ipAddress: req.ip || '127.0.0.1',
-    });
-    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'products' });
-    return res.status(201).json({
-      ok: true,
-      created: result.created,
-      updated: result.updated,
-      total: result.total,
-      config: toPublicEcommerceConfig(result.config),
-    });
-  });
+
 
   router.patch('/products/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
     const parsed = productUpdateSchema.safeParse(req.body ?? {});
@@ -511,18 +494,7 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     return res.status(201).json(created);
   });
 
-  router.post('/payments/seed-demo', requireAuth, requireSameOriginOrHeader, async (req, res) => {
-    const workspaceId = getWorkspaceId(req);
-    const result = await dataStore.seedDemoEcommercePayments(workspaceId);
-    await dataStore.addAuditLog(workspaceId, {
-      actor: req.auth!.name,
-      action: 'Loaded demo payment history',
-      target: `${result.created} added, ${result.updated} updated`,
-      ipAddress: req.ip || '127.0.0.1',
-    });
-    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'payments' });
-    return res.status(201).json({ ok: true, ...result });
-  });
+
 
   const paymentApiProviderEnum = z.enum(['ssl', 'bkash', 'nagad', 'bank']);
   const requiredHttpUrl = z

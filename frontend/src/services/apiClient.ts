@@ -1058,16 +1058,7 @@ export const ecommerceApi = {
         { products }
       )
       .then((r) => r.data),
-  seedDemoProducts: () =>
-    httpClient
-      .post<{
-        ok: boolean;
-        created: number;
-        updated: number;
-        total: number;
-        config: EcommercePublicConfig;
-      }>('/ecommerce/seed-demo')
-      .then((r) => r.data),
+
   createOrder: (payload: {
     customerName: string;
     customerPhone: string;
@@ -1121,12 +1112,7 @@ export const ecommerceApi = {
     note?: string;
     paidAt?: string;
   }) => httpClient.post<EcommercePaymentRecord>('/ecommerce/payments', payload).then((r) => r.data),
-  seedDemoPayments: () =>
-    httpClient
-      .post<{ ok: boolean; created: number; updated: number; total: number }>(
-        '/ecommerce/payments/seed-demo'
-      )
-      .then((r) => r.data),
+
   createPaymentApi: (payload: {
     provider: EcommercePaymentProvider;
     label: string;

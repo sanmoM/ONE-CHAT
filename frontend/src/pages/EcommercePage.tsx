@@ -12,7 +12,6 @@ import {
   Link2,
   MessageSquareText,
   Package,
-  PackagePlus,
   Plus,
   RefreshCw,
   Search,
@@ -30,8 +29,6 @@ import {
   useDeleteEcommerceProductMutation,
   useEcommerceOverviewQuery,
   useImportEcommerceProductsMutation,
-  useSeedDemoEcommercePaymentsMutation,
-  useSeedDemoEcommerceProductsMutation,
   useSyncEcommercePaymentsMutation,
   useSyncEcommerceProductsMutation,
   useUpdateEcommerceCancelRequestMutation,
@@ -199,14 +196,12 @@ export function EcommercePage() {
   const updateProduct = useUpdateEcommerceProductMutation();
   const deleteProduct = useDeleteEcommerceProductMutation();
   const importProducts = useImportEcommerceProductsMutation();
-  const seedDemoProducts = useSeedDemoEcommerceProductsMutation();
   const createOrder = useCreateEcommerceOrderMutation();
   const updateOrderStatus = useUpdateEcommerceOrderStatusMutation();
   const updateOrderPaymentStatus = useUpdateEcommerceOrderPaymentStatusMutation();
   const updateCancelRequest = useUpdateEcommerceCancelRequestMutation();
   const deleteOrder = useDeleteEcommerceOrderMutation();
   const createPayment = useCreateEcommercePaymentMutation();
-  const seedDemoPayments = useSeedDemoEcommercePaymentsMutation();
   const syncPayments = useSyncEcommercePaymentsMutation();
   const deletePayment = useDeleteEcommercePaymentMutation();
 
@@ -229,7 +224,7 @@ export function EcommercePage() {
   const [cashOnDelivery, setCashOnDelivery] = useState(true);
   const [autoConfirmOrders, setAutoConfirmOrders] = useState(true);
   const [autoReduceStock, setAutoReduceStock] = useState(true);
-  const [advancePaymentNumber, setAdvancePaymentNumber] = useState('01870988047');
+  const [advancePaymentNumber, setAdvancePaymentNumber] = useState('');
   const [paymentApiUrl, setPaymentApiUrl] = useState('');
   const [paymentApiKeyInput, setPaymentApiKeyInput] = useState('');
 
@@ -245,7 +240,7 @@ export function EcommercePage() {
     setCashOnDelivery(data.config.cashOnDelivery !== false);
     setAutoConfirmOrders(data.config.autoConfirmOrders !== false);
     setAutoReduceStock(data.config.autoReduceStock !== false);
-    setAdvancePaymentNumber(data.config.advancePaymentNumber || '01870988047');
+    setAdvancePaymentNumber(data.config.advancePaymentNumber || '');
     setPaymentApiUrl(data.config.paymentApiUrl || '');
   }, [data?.config]);
 
@@ -635,7 +630,7 @@ export function EcommercePage() {
         cashOnDelivery,
         autoConfirmOrders,
         autoReduceStock,
-        advancePaymentNumber: advancePaymentNumber.trim() || '01870988047',
+        advancePaymentNumber: advancePaymentNumber.trim(),
         paymentApiUrl: paymentApiUrl.trim(),
         ...(paymentApiKeyInput.trim() ? { paymentApiKey: paymentApiKeyInput.trim() } : {}),
       });
@@ -667,21 +662,7 @@ export function EcommercePage() {
     }
   };
 
-  const handleSeedDemoPayments = async () => {
-    try {
-      const res = await seedDemoPayments.mutateAsync();
-      pushToast({
-        title: 'Demo payment history loaded',
-        description: `${res.created} added, ${res.updated} updated.`,
-        variant: 'success',
-      });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : 'Failed to load demo payments',
-        variant: 'error',
-      });
-    }
-  };
+
 
   const handleSaveManualPayment = async () => {
     if (!payIdInput.trim() || !payName.trim() || !payPhone.trim()) {
@@ -741,21 +722,7 @@ export function EcommercePage() {
     }
   };
 
-  const handleSeedDemoProducts = async () => {
-    try {
-      const res = await seedDemoProducts.mutateAsync();
-      pushToast({
-        title: 'Demo products loaded',
-        description: `${res.created} added, ${res.updated} updated. AI Store is active.`,
-        variant: 'success',
-      });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : 'Failed to load demo products',
-        variant: 'error',
-      });
-    }
-  };
+
 
   const handleRunKeywordSearch = async () => {
     const q = testQuery.trim();
@@ -1267,15 +1234,7 @@ export function EcommercePage() {
                   Sync Website
                 </Button>
               )}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleSeedDemoProducts}
-                disabled={seedDemoProducts.isPending}
-              >
-                <PackagePlus className="h-3.5 w-3.5" />
-                {seedDemoProducts.isPending ? 'Loading...' : 'Load Demo Products'}
-              </Button>
+
               <Button variant="outline" size="sm" onClick={() => setImportModalOpen(true)}>
                 <Upload className="h-3.5 w-3.5" />
                 Import CSV / JSON
@@ -1352,18 +1311,13 @@ export function EcommercePage() {
                   No products in catalog yet
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                  Add products manually, import CSV/JSON, load sample demo products, or connect your WooCommerce / Shopify / Custom API store to sync live inventory.
+                  Add products manually, import CSV/JSON, or connect your WooCommerce / Shopify / Custom API store to sync live inventory.
                 </p>
                 {products.length === 0 && (
                   <div className="pt-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={handleSeedDemoProducts}
-                      disabled={seedDemoProducts.isPending}
-                    >
-                      <PackagePlus className="h-3.5 w-3.5" />
-                      {seedDemoProducts.isPending ? 'Loading...' : 'Load Demo Products'}
+                    <Button size="sm" onClick={openAddProduct}>
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Your First Product
                     </Button>
                   </div>
                 )}
@@ -1601,15 +1555,7 @@ export function EcommercePage() {
                   Sync Payment APIs
                 </Button>
               )}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleSeedDemoPayments}
-                disabled={seedDemoPayments.isPending}
-              >
-                <CreditCard className="h-3.5 w-3.5" />
-                {seedDemoPayments.isPending ? 'Loading...' : 'Load Demo Payments'}
-              </Button>
+
               <Button size="sm" onClick={() => setPaymentModalOpen(true)}>
                 <Plus className="h-3.5 w-3.5" />
                 Add Payment
@@ -1625,18 +1571,13 @@ export function EcommercePage() {
                   No matching payment records found
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                  Search by phone number (e.g. 01711223344), payment ID (e.g. PAY-BK-1001), or customer name, or load demo payments to test.
+                  Search by phone number, payment ID, or customer name. Completed online payments and synced transactions appear here automatically.
                 </p>
                 {payments.length === 0 && (
                   <div className="pt-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={handleSeedDemoPayments}
-                      disabled={seedDemoPayments.isPending}
-                    >
-                      <CreditCard className="h-3.5 w-3.5" />
-                      Load Demo Payments
+                    <Button size="sm" onClick={() => setPaymentModalOpen(true)}>
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Payment Record
                     </Button>
                   </div>
                 )}
@@ -1878,7 +1819,7 @@ export function EcommercePage() {
               <Input
                 value={advancePaymentNumber}
                 onChange={(e) => setAdvancePaymentNumber(e.target.value)}
-                placeholder="01870988047"
+                placeholder="01XXXXXXXXX"
               />
               <p className="mt-1 text-[11px] text-slate-500">
                 Whenever a customer asks about advance payment (অগ্রিম পেমেন্ট), AI automatically shares this phone number.
@@ -2569,7 +2510,7 @@ export function EcommercePage() {
               <Input
                 value={payIdInput}
                 onChange={(e) => setPayIdInput(e.target.value)}
-                placeholder="e.g. PAY-BK-1009"
+                placeholder="e.g. TRX-XXXXXX"
               />
             </div>
             <div>
@@ -2577,7 +2518,7 @@ export function EcommercePage() {
               <Input
                 value={payOrderNum}
                 onChange={(e) => setPayOrderNum(e.target.value)}
-                placeholder="e.g. ORD-DEMO-109"
+                placeholder="e.g. ORD-2026-0001"
               />
             </div>
             <div>
@@ -2637,7 +2578,7 @@ export function EcommercePage() {
               <Input
                 value={payRef}
                 onChange={(e) => setPayRef(e.target.value)}
-                placeholder="Sent to 01870988047"
+                placeholder="e.g. Sent to merchant number"
               />
             </div>
           </div>

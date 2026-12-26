@@ -69,7 +69,7 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
   const {
     authMode,
     setAuthMode,
-    signInDemo,
+    signIn,
     setActiveWorkspaceId,
     theme,
     toggleTheme,
@@ -214,7 +214,7 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
         setActiveWorkspaceId(res.user.workspaceId);
       }
       setRequiresSetup(false);
-      signInDemo(
+      signIn(
         res.user.email,
         res.user.name,
         res.token,
@@ -253,7 +253,7 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
       if (res.user.workspaceId) {
         setActiveWorkspaceId(res.user.workspaceId);
       }
-      signInDemo(
+      signIn(
         res.user.email || values.email,
         res.user.name,
         res.token,
@@ -281,7 +281,7 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
       if (res.user?.workspaceId) {
         setActiveWorkspaceId(res.user.workspaceId);
       }
-      signInDemo(
+      signIn(
         res.user?.email || pendingEmail,
         res.user?.name,
         res.token,
@@ -312,7 +312,7 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
       }
       setRequiresSetup(false);
       if (res.token) {
-        signInDemo(
+        signIn(
           res.user?.email || values.email,
           res.user?.name || values.fullName,
           res.token,
@@ -420,7 +420,7 @@ export function AuthScreen({ initialResetToken, onResetTokenConsumed }: AuthScre
       if (res.user.workspaceId) {
         setActiveWorkspaceId(res.user.workspaceId);
       }
-      signInDemo(
+      signIn(
         res.user.email,
         res.user.name,
         res.token,

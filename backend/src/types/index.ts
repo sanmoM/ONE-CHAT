@@ -615,7 +615,7 @@ export interface EcommercePaymentRecord {
   status: EcommercePaymentRecordStatus;
   reference?: string;
   note?: string;
-  source: 'demo' | 'sync' | 'manual';
+  source: 'sync' | 'manual';
   paidAt: string;
   createdAt: string;
   updatedAt: string;
