@@ -26,6 +26,7 @@ import {
   EcommerceOrderPaymentStatus,
   EcommerceOrderStatus,
   EcommercePaymentMethod,
+  EcommercePaymentProvider,
   EcommercePaymentRecord,
   EcommercePaymentRecordStatus,
   EcommercePlatform,
@@ -240,6 +241,44 @@ export const authApi = {
     permissions: PermissionKey[];
     twoFactorEnabled: boolean;
   }> => httpClient.get('/auth/me').then((r) => r.data),
+  getTwoFactorStatus: (): Promise<{
+    enabled: boolean;
+    configured: boolean;
+    pendingSetup: boolean;
+    verifiedAt: string | null;
+  }> => httpClient.get('/auth/2fa/status').then((r) => r.data),
+  setupTwoFactor: (): Promise<{
+    qrCodeDataUrl: string;
+    manualEntryKey: string;
+    issuer: string;
+    accountName: string;
+    periodSeconds: number;
+    digits: number;
+  }> => httpClient.post('/auth/2fa/setup').then((r) => r.data),
+  cancelTwoFactorSetup: (): Promise<{ ok: boolean }> =>
+    httpClient.post('/auth/2fa/cancel').then((r) => r.data),
+  confirmTwoFactor: (
+    code: string
+  ): Promise<{
+    enabled: boolean;
+    configured: boolean;
+    verifiedAt: string;
+    message: string;
+  }> => httpClient.post('/auth/2fa/confirm', { code }).then((r) => r.data),
+  verifyCurrentTwoFactor: (
+    code: string
+  ): Promise<{
+    verified: boolean;
+    verifiedAt: string;
+    message: string;
+  }> => httpClient.post('/auth/2fa/verify-current', { code }).then((r) => r.data),
+  disableTwoFactor: (
+    code?: string
+  ): Promise<{
+    enabled: boolean;
+    configured: boolean;
+    message: string;
+  }> => httpClient.post('/auth/2fa/disable', code ? { code } : {}).then((r) => r.data),
   logout: (): Promise<{ ok: boolean }> => httpClient.post('/auth/logout').then((r) => r.data),
 };
 
@@ -1088,16 +1127,71 @@ export const ecommerceApi = {
         '/ecommerce/payments/seed-demo'
       )
       .then((r) => r.data),
-  syncPayments: () =>
+  createPaymentApi: (payload: {
+    provider: EcommercePaymentProvider;
+    label: string;
+    apiUrl: string;
+    apiKey?: string;
+    apiSecret?: string;
+    enabled?: boolean;
+  }) =>
     httpClient
+      .post<{ config: EcommercePublicConfig; apiId: string }>('/ecommerce/payments/apis', payload)
+      .then((r) => r.data),
+  updatePaymentApi: (payload: {
+    id: string;
+    provider?: EcommercePaymentProvider;
+    label?: string;
+    apiUrl?: string;
+    apiKey?: string;
+    apiSecret?: string;
+    clearApiKey?: boolean;
+    clearApiSecret?: boolean;
+    enabled?: boolean;
+  }) => {
+    const { id, ...body } = payload;
+    return httpClient
+      .put<{ config: EcommercePublicConfig }>(`/ecommerce/payments/apis/${encodeURIComponent(id)}`, body)
+      .then((r) => r.data);
+  },
+  deletePaymentApi: (id: string) =>
+    httpClient
+      .delete<{ config: EcommercePublicConfig }>(`/ecommerce/payments/apis/${encodeURIComponent(id)}`)
+      .then((r) => r.data),
+  syncPayments: (params?: string | { apiId?: string; tranId?: string }) => {
+    const body =
+      typeof params === 'string'
+        ? params
+          ? { apiId: params }
+          : {}
+        : params
+        ? {
+            ...(params.apiId ? { apiId: params.apiId } : {}),
+            ...(params.tranId ? { tranId: params.tranId } : {}),
+          }
+        : {};
+    return httpClient
       .post<{
         ok: boolean;
         fetched: number;
         created: number;
         updated: number;
+        verifiedConnection?: boolean;
+        message?: string;
+        results?: Array<{
+          id: string;
+          label: string;
+          provider: string;
+          ok: boolean;
+          fetched: number;
+          created: number;
+          updated: number;
+          message: string;
+        }>;
         config: EcommercePublicConfig;
-      }>('/ecommerce/payments/sync')
-      .then((r) => r.data),
+      }>('/ecommerce/payments/sync', body)
+      .then((r) => r.data);
+  },
   deletePayment: (id: string) =>
     httpClient.delete(`/ecommerce/payments/${id}`).then(() => undefined),
 };

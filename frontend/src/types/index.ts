@@ -543,6 +543,22 @@ export interface TelegramServerState {
 
 export type EcommercePlatform = 'manual' | 'woocommerce' | 'shopify' | 'custom';
 
+export type EcommercePaymentProvider = 'ssl' | 'bkash' | 'nagad' | 'bank';
+
+export interface EcommercePublicPaymentApiEntry {
+  id: string;
+  provider: EcommercePaymentProvider;
+  label: string;
+  apiUrl: string;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  hasApiSecret: boolean;
+  maskedApiSecret: string;
+  enabled: boolean;
+  lastSyncedAt?: string;
+  lastSyncStatus?: string;
+}
+
 export interface EcommercePublicConfig {
   enabled: boolean;
   storeName: string;
@@ -562,6 +578,7 @@ export interface EcommercePublicConfig {
   paymentApiUrl?: string;
   hasPaymentApiKey?: boolean;
   maskedPaymentApiKey?: string;
+  paymentApis?: EcommercePublicPaymentApiEntry[];
   lastPaymentSyncAt?: string;
   lastPaymentSyncStatus?: string;
   lastSyncedAt?: string;

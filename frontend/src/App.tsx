@@ -19,6 +19,7 @@ import { EcommercePage } from '@/pages/EcommercePage';
 import { TeamPage } from '@/pages/TeamPage';
 import { WidgetPage } from '@/pages/WidgetPage';
 import { BillingPage } from '@/pages/BillingPage';
+import { PublicCheckoutPage } from '@/pages/PublicCheckoutPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 
 const queryClient = new QueryClient({
@@ -49,6 +50,15 @@ function MainRouter() {
   const [resetToken, setResetToken] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('reset_token');
+  });
+
+  const [payToken] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('pay_token');
+  });
+  const [sslStatus] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('ssl_status');
   });
 
   useEffect(() => {
@@ -109,6 +119,15 @@ function MainRouter() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [setCommandPaletteOpen]);
+
+  if (payToken) {
+    return (
+      <>
+        <PublicCheckoutPage token={payToken} sslStatus={sslStatus} />
+        <Toaster />
+      </>
+    );
+  }
 
   if (!isAuthenticated || resetToken) {
     return (

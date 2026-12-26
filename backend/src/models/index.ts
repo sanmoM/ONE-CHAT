@@ -13,6 +13,10 @@ const UserSchema = new Schema(
     permissions: { type: [String], default: [] },
     lastLoginAt: { type: String, default: '' },
     twoFactorEnabled: { type: Boolean, default: false },
+    twoFactorSecret: { type: String, default: '' },
+    twoFactorPendingSecret: { type: String, default: '' },
+    twoFactorVerifiedAt: { type: String, default: '' },
+    twoFactorLastStep: { type: Number, default: 0 },
     avatarUrl: { type: String },
   },
   { timestamps: true }
@@ -605,6 +609,26 @@ export const MessengerConfigModel =
 export const MessengerWebhookLogModel =
   mongoose.models.MessengerWebhookLog ||
   mongoose.model('MessengerWebhookLog', MessengerWebhookLogSchema);
+const PaymentApiEntrySchema = new Schema(
+  {
+    id: { type: String, required: true },
+    provider: {
+      type: String,
+      enum: ['ssl', 'bkash', 'nagad', 'bank'],
+      required: true,
+      default: 'bkash',
+    },
+    label: { type: String, default: '' },
+    apiUrl: { type: String, required: true },
+    apiKey: { type: String, default: '' },
+    apiSecret: { type: String, default: '' },
+    enabled: { type: Boolean, default: true },
+    lastSyncedAt: { type: String, default: '' },
+    lastSyncStatus: { type: String, default: '' },
+  },
+  { _id: false }
+);
+
 const EcommerceConfigSchema = new Schema(
   {
     workspaceId: { type: String, required: true, unique: true },
@@ -628,6 +652,7 @@ const EcommerceConfigSchema = new Schema(
     advancePaymentNumber: { type: String, default: '01870988047' },
     paymentApiUrl: { type: String, default: '' },
     paymentApiKey: { type: String, default: '' },
+    paymentApis: { type: [PaymentApiEntrySchema], default: [] },
     lastPaymentSyncAt: { type: String, default: '' },
     lastPaymentSyncStatus: { type: String, default: '' },
     lastSyncedAt: { type: String, default: '' },
@@ -766,4 +791,73 @@ export const EcommerceOrderModel =
 export const EcommercePaymentRecordModel =
   mongoose.models.EcommercePaymentRecord ||
   mongoose.model('EcommercePaymentRecord', EcommercePaymentRecordSchema);
+
+const EcommercePaymentLinkItemSchema = new Schema(
+  {
+    productId: { type: String, required: true },
+    productName: { type: String, required: true },
+    sku: { type: String, default: '' },
+    imageUrl: { type: String, default: '' },
+    quantity: { type: Number, required: true },
+    unitPrice: { type: Number, required: true },
+    variant: { type: String, default: '' },
+    lineTotal: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const EcommercePaymentLinkSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    tokenHash: { type: String, required: true, unique: true, index: true },
+    tranId: { type: String, required: true, unique: true, index: true },
+    conversationId: { type: String, default: '' },
+    contactId: { type: String, default: '' },
+    channel: { type: String, default: 'webchat' },
+    source: { type: String, enum: ['ai', 'manual'], default: 'manual' },
+    items: { type: [EcommercePaymentLinkItemSchema], default: [] },
+    subtotal: { type: Number, required: true },
+    deliveryCharge: { type: Number, required: true },
+    total: { type: Number, required: true },
+    currency: { type: String, default: 'BDT' },
+    customerName: { type: String, default: '' },
+    customerPhone: { type: String, default: '' },
+    customerEmail: { type: String, default: '' },
+    deliveryAddress: { type: String, default: '' },
+    city: { type: String, default: '' },
+    note: { type: String, default: '' },
+    paymentMethod: {
+      type: String,
+      enum: ['COD', 'bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'],
+      default: 'bKash',
+    },
+    gatewayProvider: {
+      type: String,
+      enum: ['relaydesk', 'sslcommerz'],
+      default: 'relaydesk',
+    },
+    status: {
+      type: String,
+      enum: ['pending', 'paid', 'expired', 'cancelled'],
+      default: 'pending',
+      index: true,
+    },
+    orderId: { type: String, default: '' },
+    orderNumber: { type: String, default: '' },
+    paymentId: { type: String, default: '' },
+    paymentReference: { type: String, default: '' },
+    valId: { type: String, default: '' },
+    paidAt: { type: String, default: '' },
+    expiresAt: { type: String, required: true },
+    createdAt: { type: String, required: true },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: true }
+);
+
+export const EcommercePaymentLinkModel =
+  mongoose.models.EcommercePaymentLink ||
+  mongoose.model('EcommercePaymentLink', EcommercePaymentLinkSchema);
+
 

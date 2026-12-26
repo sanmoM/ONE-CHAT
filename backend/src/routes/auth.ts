@@ -9,12 +9,21 @@ import {
 } from '../services/emailService';
 import { dataStore } from '../store/dataStore';
 import {
+  decryptSecret,
+  encryptSecret,
   hashPassword,
   sha256Hex,
   signAuthToken,
   verifyAuthToken,
   verifyPassword,
 } from '../utils/crypto';
+import {
+  buildOtpAuthUri,
+  formatTotpSecretForDisplay,
+  generateTotpQrDataUrl,
+  generateTotpSecret,
+  verifyTotpCode,
+} from '../utils/totp';
 
 const router = Router();
 const RESET_TOKEN_TTL_MINUTES = 30;
@@ -99,7 +108,10 @@ function resolveSafeAppBaseUrl(req: Request, configuredAppUrl?: string): string 
 const profileUpdateSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   email: z.string().trim().email().max(180).optional(),
-  twoFactorEnabled: z.boolean().optional(),
+});
+
+const totpCodeOnlySchema = z.object({
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit authenticator code'),
 });
 
 function buildDeviceLabel(req: Request): string {
@@ -314,7 +326,34 @@ router.post('/2fa/verify', requireSameOriginOrHeader, async (req, res) => {
     });
   }
 
-  await dataStore.updateUser(user.id, { lastLoginAt: new Date().toISOString() });
+  const activeSecret = user.twoFactorSecret ? decryptSecret(user.twoFactorSecret) : '';
+  if (activeSecret) {
+    const check = verifyTotpCode(activeSecret, parsed.data.code, {
+      window: 1,
+      lastAcceptedStep: user.twoFactorLastStep || 0,
+    });
+    if (!check.valid) {
+      return res.status(400).json({
+        message: check.replayed
+          ? 'This code was already used. Wait for the next 6-digit code in your authenticator app.'
+          : 'Invalid 6-digit authenticator code. Please try again.',
+        code: check.replayed ? 'OTP_REPLAYED' : 'INVALID_OTP',
+      });
+    }
+    await dataStore.updateUser(user.id, {
+      lastLoginAt: new Date().toISOString(),
+      twoFactorLastStep: check.matchedStep ?? 0,
+      twoFactorVerifiedAt: new Date().toISOString(),
+    });
+  } else if (user.twoFactorEnabled) {
+    return res.status(400).json({
+      message: 'Two-factor authenticator secret is missing. Contact an administrator to reset 2FA.',
+      code: 'TOTP_NOT_CONFIGURED',
+    });
+  } else {
+    await dataStore.updateUser(user.id, { lastLoginAt: new Date().toISOString() });
+  }
+
   const permissions = await dataStore.resolveUserPermissions(user.workspaceId, user);
   const token = await issueUserSession(req, user);
   return res.json({
@@ -327,6 +366,206 @@ router.post('/2fa/verify', requireSameOriginOrHeader, async (req, res) => {
       workspaceId: user.workspaceId,
       permissions,
     },
+  });
+});
+
+router.get('/2fa/status', requireAuth, async (req, res) => {
+  const user = await dataStore.findUserById(req.auth!.userId);
+  if (!user) {
+    return res.status(404).json({ message: 'Account not found.' });
+  }
+  const configured = Boolean(user.twoFactorSecret && decryptSecret(user.twoFactorSecret));
+  const pendingSetup = Boolean(
+    user.twoFactorPendingSecret && decryptSecret(user.twoFactorPendingSecret)
+  );
+  return res.json({
+    enabled: Boolean(user.twoFactorEnabled && configured),
+    configured,
+    pendingSetup,
+    verifiedAt: user.twoFactorVerifiedAt || null,
+  });
+});
+
+router.post('/2fa/setup', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+  const user = await dataStore.findUserById(req.auth!.userId);
+  if (!user) {
+    return res.status(404).json({ message: 'Account not found.' });
+  }
+  const secret = generateTotpSecret(20);
+  const issuer = 'RelayDesk';
+  const otpAuthUri = buildOtpAuthUri({
+    secret,
+    accountName: user.email,
+    issuer,
+  });
+  const qrCodeDataUrl = await generateTotpQrDataUrl(otpAuthUri);
+
+  await dataStore.updateUser(user.id, {
+    twoFactorPendingSecret: encryptSecret(secret),
+  });
+
+  await dataStore.addAuditLog(user.workspaceId, {
+    actor: user.name,
+    action: 'Started two-factor authentication setup',
+    target: user.email,
+    ipAddress: getClientIp(req),
+  });
+
+  return res.json({
+    qrCodeDataUrl,
+    manualEntryKey: formatTotpSecretForDisplay(secret),
+    issuer,
+    accountName: user.email,
+    periodSeconds: 30,
+    digits: 6,
+  });
+});
+
+router.post('/2fa/cancel', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+  const user = await dataStore.findUserById(req.auth!.userId);
+  if (!user) {
+    return res.status(404).json({ message: 'Account not found.' });
+  }
+  await dataStore.updateUser(user.id, {
+    twoFactorPendingSecret: '',
+  });
+  return res.json({ ok: true });
+});
+
+router.post('/2fa/confirm', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+  const parsed = totpCodeOnlySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Enter a valid 6-digit code.' });
+  }
+
+  const user = await dataStore.findUserById(req.auth!.userId);
+  if (!user) {
+    return res.status(404).json({ message: 'Account not found.' });
+  }
+  const pendingSecret = user.twoFactorPendingSecret ? decryptSecret(user.twoFactorPendingSecret) : '';
+  if (!pendingSecret) {
+    return res.status(400).json({ message: 'No active QR setup found. Click Generate QR Code first.' });
+  }
+
+  const check = verifyTotpCode(pendingSecret, parsed.data.code, { window: 1 });
+  if (!check.valid) {
+    return res.status(400).json({
+      message: 'Invalid 6-digit code. Make sure your phone clock is accurate and enter the latest code from your authenticator app.',
+      code: 'INVALID_OTP',
+    });
+  }
+
+  const verifiedAt = new Date().toISOString();
+  await dataStore.updateUser(user.id, {
+    twoFactorEnabled: true,
+    twoFactorSecret: encryptSecret(pendingSecret),
+    twoFactorPendingSecret: '',
+    twoFactorVerifiedAt: verifiedAt,
+    twoFactorLastStep: check.matchedStep ?? 0,
+  });
+
+  await dataStore.addAuditLog(user.workspaceId, {
+    actor: user.name,
+    action: 'Enabled two-factor authentication (TOTP)',
+    target: user.email,
+    ipAddress: getClientIp(req),
+  });
+
+  return res.json({
+    enabled: true,
+    configured: true,
+    verifiedAt,
+    message: 'Two-factor authentication verified and enabled.',
+  });
+});
+
+router.post('/2fa/verify-current', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+  const parsed = totpCodeOnlySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Enter a valid 6-digit code.' });
+  }
+
+  const user = await dataStore.findUserById(req.auth!.userId);
+  if (!user) {
+    return res.status(404).json({ message: 'Account not found.' });
+  }
+  const activeSecret = user.twoFactorSecret ? decryptSecret(user.twoFactorSecret) : '';
+  if (!activeSecret || !user.twoFactorEnabled) {
+    return res.status(400).json({ message: 'Two-factor authentication is not set up yet.' });
+  }
+
+  const check = verifyTotpCode(activeSecret, parsed.data.code, {
+    window: 1,
+    lastAcceptedStep: user.twoFactorLastStep || 0,
+  });
+  if (!check.valid) {
+    return res.status(400).json({
+      message: check.replayed
+        ? 'This code was already verified. Wait for the next 6-digit code in Google Authenticator.'
+        : 'Invalid 6-digit code. Please check Google Authenticator and try again.',
+      code: check.replayed ? 'OTP_REPLAYED' : 'INVALID_OTP',
+    });
+  }
+
+  const verifiedAt = new Date().toISOString();
+  await dataStore.updateUser(user.id, {
+    twoFactorVerifiedAt: verifiedAt,
+    twoFactorLastStep: check.matchedStep ?? 0,
+  });
+
+  return res.json({
+    verified: true,
+    verifiedAt,
+    message: 'Authenticator code verified successfully.',
+  });
+});
+
+router.post('/2fa/disable', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+  const user = await dataStore.findUserById(req.auth!.userId);
+  if (!user) {
+    return res.status(404).json({ message: 'Account not found.' });
+  }
+
+  const activeSecret = user.twoFactorSecret ? decryptSecret(user.twoFactorSecret) : '';
+  if (activeSecret && user.twoFactorEnabled) {
+    const parsed = totpCodeOnlySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        message: 'Enter the 6-digit code from your authenticator app to disable 2FA.',
+      });
+    }
+    const check = verifyTotpCode(activeSecret, parsed.data.code, {
+      window: 1,
+      lastAcceptedStep: user.twoFactorLastStep || 0,
+    });
+    if (!check.valid) {
+      return res.status(400).json({
+        message: check.replayed
+          ? 'This code was already used. Wait for the next 6-digit code to disable 2FA.'
+          : 'Invalid 6-digit authenticator code.',
+        code: check.replayed ? 'OTP_REPLAYED' : 'INVALID_OTP',
+      });
+    }
+  }
+
+  await dataStore.updateUser(user.id, {
+    twoFactorEnabled: false,
+    twoFactorSecret: '',
+    twoFactorPendingSecret: '',
+    twoFactorLastStep: 0,
+  });
+
+  await dataStore.addAuditLog(user.workspaceId, {
+    actor: user.name,
+    action: 'Disabled two-factor authentication (TOTP)',
+    target: user.email,
+    ipAddress: getClientIp(req),
+  });
+
+  return res.json({
+    enabled: false,
+    configured: false,
+    message: 'Two-factor authentication has been disabled.',
   });
 });
 

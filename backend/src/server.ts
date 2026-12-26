@@ -16,6 +16,7 @@ import { createEcommerceRouter } from './routes/ecommerce';
 import { createInboxRouter } from './routes/inbox';
 import { registerMessengerRoutes } from './routes/messenger';
 import { createNgrokRouter } from './routes/ngrok';
+import { createPaymentLinksRouter } from './routes/paymentLinks';
 import settingsRouter from './routes/settings';
 import { createTeamRouter } from './routes/team';
 import { registerTelegramRoutes } from './routes/telegram';
@@ -128,6 +129,7 @@ async function startServer() {
   app.use('/api/v1', createTeamRouter(io));
   app.use('/api/v1/ai', createAiRouter(io));
   app.use('/api/v1/ecommerce', createEcommerceRouter(io));
+  app.use('/api/v1/payments', createPaymentLinksRouter(io));
   app.use('/api/v1/billing', createBillingRouter(io));
   app.use('/api/v1/settings', settingsRouter);
   app.use('/api/v1/ngrok', createNgrokRouter(io, PORT));

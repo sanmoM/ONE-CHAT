@@ -11,10 +11,12 @@
   "dependencies": {
     "@google/genai": "^2.32.0",
     "@ngrok/ngrok": "^1.8.1",
+    "@types/qrcode": "^1.5.6",
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "mongoose": "^9.13.4",
+    "qrcode": "^1.5.4",
     "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },

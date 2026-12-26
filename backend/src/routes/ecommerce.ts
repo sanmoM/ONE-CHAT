@@ -10,6 +10,7 @@ import {
   sanitizeProductImageUrl,
   searchPaymentsByQuery,
   searchProductsByKeyword,
+  syncPaymentsFromEndpoint,
 } from '../services/ecommerceService';
 import { dataStore, toPublicEcommerceConfig } from '../store/dataStore';
 import type { EcommerceProduct } from '../types';
@@ -523,12 +524,340 @@ export function createEcommerceRouter(io: SocketIOServer): Router {
     return res.status(201).json({ ok: true, ...result });
   });
 
+  const paymentApiProviderEnum = z.enum(['ssl', 'bkash', 'nagad', 'bank']);
+  const requiredHttpUrl = z
+    .string()
+    .trim()
+    .min(1, 'Payment API URL is required')
+    .max(500)
+    .refine((val) => Boolean(sanitizeHttpUrl(val)), {
+      message: 'API URL must start with https:// or http://',
+    });
+
+  const paymentApiCreateSchema = z.object({
+    provider: paymentApiProviderEnum,
+    label: z.string().trim().min(1, 'Label is required').max(80),
+    apiUrl: requiredHttpUrl,
+    apiKey: z.string().trim().max(400).optional().default(''),
+    apiSecret: z.string().trim().max(400).optional().default(''),
+    enabled: z.boolean().optional().default(true),
+  });
+
+  const paymentApiUpdateSchema = z.object({
+    provider: paymentApiProviderEnum.optional(),
+    label: z.string().trim().min(1, 'Label is required').max(80).optional(),
+    apiUrl: requiredHttpUrl.optional(),
+    apiKey: z.string().trim().max(400).optional(),
+    apiSecret: z.string().trim().max(400).optional(),
+    clearApiKey: z.boolean().optional(),
+    clearApiSecret: z.boolean().optional(),
+    enabled: z.boolean().optional(),
+  });
+
+  router.post('/payments/apis', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const parsed = paymentApiCreateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ message: parsed.error.issues[0]?.message || 'Invalid payment API configuration' });
+    }
+    const workspaceId = getWorkspaceId(req);
+    try {
+      await assertSafeExternalStoreUrl(parsed.data.apiUrl);
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ message: err instanceof Error ? err.message : 'Invalid Payment API URL' });
+    }
+    const result = await dataStore.upsertEcommercePaymentApi(workspaceId, {
+      provider: parsed.data.provider,
+      label: parsed.data.label,
+      apiUrl: sanitizeHttpUrl(parsed.data.apiUrl),
+      apiKey: parsed.data.apiKey,
+      apiSecret: parsed.data.apiSecret,
+      enabled: parsed.data.enabled,
+    });
+    await dataStore.addAuditLog(workspaceId, {
+      actor: req.auth!.name,
+      action: 'Added payment API',
+      target: `${result.entry.label} (${result.entry.provider.toUpperCase()})`,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'config' });
+    return res.status(201).json({
+      config: toPublicEcommerceConfig(result.config),
+      apiId: result.entry.id,
+    });
+  });
+
+  router.put('/payments/apis/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const parsed = paymentApiUpdateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ message: parsed.error.issues[0]?.message || 'Invalid payment API update' });
+    }
+    const workspaceId = getWorkspaceId(req);
+    const apiId = String(req.params.id);
+    const cfg = await dataStore.getEcommerceConfig(workspaceId);
+    const existing = (cfg.paymentApis || []).find((p) => p.id === apiId);
+    if (!existing) {
+      return res.status(404).json({ message: 'Payment API entry not found.' });
+    }
+
+    const nextUrl = parsed.data.apiUrl ? sanitizeHttpUrl(parsed.data.apiUrl) : existing.apiUrl;
+    if (parsed.data.apiUrl) {
+      try {
+        await assertSafeExternalStoreUrl(nextUrl);
+      } catch (err) {
+        return res
+          .status(400)
+          .json({ message: err instanceof Error ? err.message : 'Invalid Payment API URL' });
+      }
+    }
+
+    const result = await dataStore.upsertEcommercePaymentApi(workspaceId, {
+      id: apiId,
+      provider: parsed.data.provider ?? existing.provider,
+      label: parsed.data.label ?? existing.label,
+      apiUrl: nextUrl,
+      apiKey: parsed.data.apiKey,
+      apiSecret: parsed.data.apiSecret,
+      clearApiKey: parsed.data.clearApiKey,
+      clearApiSecret: parsed.data.clearApiSecret,
+      enabled: parsed.data.enabled !== undefined ? parsed.data.enabled : existing.enabled,
+    });
+    await dataStore.addAuditLog(workspaceId, {
+      actor: req.auth!.name,
+      action: 'Updated payment API',
+      target: `${result.entry.label} (${result.entry.provider.toUpperCase()})`,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'config' });
+    return res.json({ config: toPublicEcommerceConfig(result.config) });
+  });
+
+  router.delete('/payments/apis/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const workspaceId = getWorkspaceId(req);
+    const apiId = String(req.params.id);
+    const result = await dataStore.deleteEcommercePaymentApi(workspaceId, apiId);
+    if (!result.removed) {
+      return res.status(404).json({ message: 'Payment API entry not found.' });
+    }
+    await dataStore.addAuditLog(workspaceId, {
+      actor: req.auth!.name,
+      action: 'Removed payment API',
+      target: `${result.removed.label} (${result.removed.provider.toUpperCase()})`,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'config' });
+    return res.json({ config: toPublicEcommerceConfig(result.config) });
+  });
+
   router.post('/payments/sync', requireAuth, requireSameOriginOrHeader, async (req, res) => {
     const workspaceId = getWorkspaceId(req);
     const cfg = await dataStore.getEcommerceConfig(workspaceId);
+    const requestedApiId =
+      typeof req.body?.apiId === 'string' && req.body.apiId.trim()
+        ? req.body.apiId.trim()
+        : '';
+    const requestedTranId =
+      typeof req.body?.tranId === 'string' && req.body.tranId.trim()
+        ? req.body.tranId.trim().slice(0, 80)
+        : '';
+
+    const allApis = cfg.paymentApis || [];
+
+    const loadKnownTranIds = async (): Promise<string[]> => {
+      const [orders, payments] = await Promise.all([
+        dataStore.listEcommerceOrders(workspaceId),
+        dataStore.listEcommercePayments(workspaceId),
+      ]);
+      const ids: string[] = [];
+      for (const p of payments.slice(0, 10)) {
+        if (p.paymentId) ids.push(p.paymentId);
+      }
+      for (const o of orders.slice(0, 10)) {
+        if (o.orderNumber) ids.push(o.orderNumber);
+      }
+      return Array.from(new Set(ids)).slice(0, 10);
+    };
+
+    // If a specific Payment API ID is requested, sync only that one
+    if (requestedApiId) {
+      const target = allApis.find((a) => a.id === requestedApiId);
+      if (!target) {
+        return res.status(404).json({ message: 'Selected Payment API not found.' });
+      }
+      const nowIso = new Date().toISOString();
+      try {
+        const knownTranIds =
+          target.provider === 'ssl' && !requestedTranId ? await loadKnownTranIds() : undefined;
+        const outcome = await syncPaymentsFromEndpoint(target, cfg.currency || 'BDT', {
+          tranId: requestedTranId || undefined,
+          knownTranIds,
+        });
+        const fetched = outcome.records;
+        const summary =
+          fetched.length > 0
+            ? await dataStore.bulkUpsertEcommercePayments(workspaceId, fetched)
+            : { created: 0, updated: 0 };
+        const statusMsg =
+          outcome.statusMessage ||
+          `Synced ${fetched.length} payments (${summary.created} new, ${summary.updated} updated)`;
+        const updatedCfg = await dataStore.updateEcommercePaymentApiSyncStatuses(
+          workspaceId,
+          [{ id: target.id, lastSyncedAt: nowIso, lastSyncStatus: statusMsg }],
+          `${target.label}: ${statusMsg}`
+        );
+        await dataStore.addAuditLog(workspaceId, {
+          actor: req.auth!.name,
+          action: `Synced ${target.provider.toUpperCase()} payment API`,
+          target: `${target.label} · ${summary.created} new, ${summary.updated} updated`,
+          ipAddress: req.ip || '127.0.0.1',
+        });
+        io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'payments' });
+        io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'config' });
+        return res.json({
+          ok: true,
+          fetched: fetched.length,
+          verifiedConnection: Boolean(outcome.verifiedConnection),
+          message: statusMsg,
+          ...summary,
+          results: [
+            {
+              id: target.id,
+              label: target.label,
+              provider: target.provider,
+              ok: true,
+              fetched: fetched.length,
+              created: summary.created,
+              updated: summary.updated,
+              message: statusMsg,
+            },
+          ],
+          config: toPublicEcommerceConfig(updatedCfg),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Payment API sync failed.';
+        const updatedCfg = await dataStore.updateEcommercePaymentApiSyncStatuses(
+          workspaceId,
+          [{ id: target.id, lastSyncedAt: nowIso, lastSyncStatus: `Failed: ${message}` }],
+          `${target.label} failed: ${message}`
+        );
+        return res.status(400).json({ message, config: toPublicEcommerceConfig(updatedCfg) });
+      }
+    }
+
+    // Multi-API sync: sync all enabled entries in paymentApis
+    const enabledApis = allApis.filter((a) => a.enabled !== false);
+    if (enabledApis.length > 0) {
+      const knownTranIds = enabledApis.some((a) => a.provider === 'ssl')
+        ? await loadKnownTranIds()
+        : undefined;
+      let totalFetched = 0;
+      let totalCreated = 0;
+      let totalUpdated = 0;
+      let succeededCount = 0;
+      const nowIso = new Date().toISOString();
+      const statusUpdates: Array<{ id: string; lastSyncedAt: string; lastSyncStatus: string }> = [];
+      const results: Array<{
+        id: string;
+        label: string;
+        provider: string;
+        ok: boolean;
+        fetched: number;
+        created: number;
+        updated: number;
+        message: string;
+      }> = [];
+
+      for (const api of enabledApis) {
+        try {
+          const outcome = await syncPaymentsFromEndpoint(api, cfg.currency || 'BDT', {
+            knownTranIds: api.provider === 'ssl' ? knownTranIds : undefined,
+          });
+          const fetched = outcome.records;
+          const summary =
+            fetched.length > 0
+              ? await dataStore.bulkUpsertEcommercePayments(workspaceId, fetched)
+              : { created: 0, updated: 0 };
+          totalFetched += fetched.length;
+          totalCreated += summary.created;
+          totalUpdated += summary.updated;
+          succeededCount += 1;
+          const msg =
+            outcome.statusMessage ||
+            `Synced ${fetched.length} payments (${summary.created} new, ${summary.updated} updated)`;
+          statusUpdates.push({ id: api.id, lastSyncedAt: nowIso, lastSyncStatus: msg });
+          results.push({
+            id: api.id,
+            label: api.label,
+            provider: api.provider,
+            ok: true,
+            fetched: fetched.length,
+            created: summary.created,
+            updated: summary.updated,
+            message: msg,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Sync failed.';
+          statusUpdates.push({ id: api.id, lastSyncedAt: nowIso, lastSyncStatus: `Failed: ${msg}` });
+          results.push({
+            id: api.id,
+            label: api.label,
+            provider: api.provider,
+            ok: false,
+            fetched: 0,
+            created: 0,
+            updated: 0,
+            message: msg,
+          });
+        }
+      }
+
+      const overallStatus =
+        succeededCount === enabledApis.length
+          ? `Synced ${succeededCount}/${enabledApis.length} APIs (${totalCreated} new, ${totalUpdated} updated)`
+          : `${succeededCount}/${enabledApis.length} APIs synced (${totalCreated} new, ${totalUpdated} updated)`;
+
+      const updatedCfg = await dataStore.updateEcommercePaymentApiSyncStatuses(
+        workspaceId,
+        statusUpdates,
+        overallStatus
+      );
+      await dataStore.addAuditLog(workspaceId, {
+        actor: req.auth!.name,
+        action: 'Synced multiple payment APIs',
+        target: overallStatus,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+      io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'payments' });
+      io.to(`workspace:${workspaceId}`).emit('ecommerce:updated', { kind: 'config' });
+
+      if (succeededCount === 0) {
+        return res.status(400).json({
+          ok: false,
+          message: results[0]?.message || 'All payment API syncs failed.',
+          results,
+          config: toPublicEcommerceConfig(updatedCfg),
+        });
+      }
+
+      return res.json({
+        ok: true,
+        fetched: totalFetched,
+        created: totalCreated,
+        updated: totalUpdated,
+        results,
+        config: toPublicEcommerceConfig(updatedCfg),
+      });
+    }
+
+    // Legacy single URL fallback
     if (!cfg.paymentApiUrl) {
       return res.status(400).json({
-        message: 'Configure a Payment API URL in Store Configuration before syncing.',
+        message: 'Add and enable at least one Payment API (SSL, bKash, Nagad, or Bank) before syncing.',
       });
     }
     try {

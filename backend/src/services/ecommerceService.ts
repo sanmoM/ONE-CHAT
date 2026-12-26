@@ -3,7 +3,9 @@ import net from 'node:net';
 import type {
   EcommerceConfig,
   EcommerceOrder,
+  EcommercePaymentApiEntry,
   EcommercePaymentMethod,
+  EcommercePaymentProvider,
   EcommercePaymentRecord,
   EcommercePaymentRecordStatus,
   EcommerceProduct,
@@ -757,111 +759,550 @@ const VALID_PAYMENT_METHODS: EcommercePaymentMethod[] = [
   'Other',
 ];
 
-function normalizePaymentMethod(raw: unknown): EcommercePaymentMethod {
+function defaultMethodForProvider(
+  provider?: EcommercePaymentProvider
+): EcommercePaymentMethod {
+  if (provider === 'bkash') return 'bKash';
+  if (provider === 'nagad') return 'Nagad';
+  if (provider === 'bank') return 'Bank';
+  if (provider === 'ssl') return 'Card';
+  return 'Other';
+}
+
+function providerDisplayLabel(provider?: EcommercePaymentProvider): string {
+  if (provider === 'ssl') return 'SSLCommerz';
+  if (provider === 'bkash') return 'bKash';
+  if (provider === 'nagad') return 'Nagad';
+  if (provider === 'bank') return 'Bank';
+  return 'Payment API';
+}
+
+function normalizePaymentMethod(
+  raw: unknown,
+  fallbackMethod: EcommercePaymentMethod = 'Other'
+): EcommercePaymentMethod {
   const s = String(raw || '').trim().toLowerCase();
+  if (!s) return fallbackMethod;
   if (s.includes('bkash') || s.includes('b-kash')) return 'bKash';
-  if (s.includes('nagad')) return 'Nagad';
+  if (s.includes('nagad') || s.includes('nagod')) return 'Nagad';
   if (s.includes('rocket') || s.includes('dbbl')) return 'Rocket';
-  if (s.includes('card') || s.includes('visa') || s.includes('master')) return 'Card';
-  if (s.includes('bank') || s.includes('transfer')) return 'Bank';
+  if (
+    s.includes('ssl') ||
+    s.includes('card') ||
+    s.includes('visa') ||
+    s.includes('master') ||
+    s.includes('amex')
+  ) {
+    return 'Card';
+  }
+  if (s.includes('bank') || s.includes('transfer') || s.includes('eft') || s.includes('npsb')) {
+    return 'Bank';
+  }
   if (s.includes('cod') || s.includes('cash')) return 'COD';
   const exact = VALID_PAYMENT_METHODS.find((m) => m.toLowerCase() === s);
-  return exact || 'Other';
+  return exact || fallbackMethod;
 }
 
 function normalizePaymentStatus(raw: unknown): EcommercePaymentRecordStatus {
   const s = String(raw || '').trim().toLowerCase();
   if (s.includes('refund')) return 'Refunded';
-  if (s.includes('fail') || s.includes('cancel') || s.includes('reject')) return 'Failed';
+  if (
+    s.includes('fail') ||
+    s.includes('cancel') ||
+    s.includes('reject') ||
+    s.includes('invalid') ||
+    s.includes('expired') ||
+    s.includes('unattempted')
+  ) {
+    return 'Failed';
+  }
   if (s.includes('pend') || s.includes('hold') || s.includes('process')) return 'Pending';
   return 'Paid';
+}
+
+function redactSecretsFromText(text: string, secrets: string[]): string {
+  let clean = text;
+  for (const s of secrets) {
+    const trimmed = s.trim();
+    if (trimmed.length >= 4) {
+      clean = clean.split(trimmed).join('[redacted]');
+    }
+  }
+  return clean;
+}
+
+function isSslCommerzHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'sslcommerz.com' || host.endsWith('.sslcommerz.com');
+}
+
+function getSslCommerzEnvLabel(hostname: string): 'Sandbox' | 'Live' {
+  return hostname.toLowerCase().includes('sandbox') ? 'Sandbox' : 'Live';
+}
+
+function getSslCommerzApiOrigin(safeUrl: URL): string {
+  const host = safeUrl.hostname.toLowerCase();
+  if (host === 'sslcommerz.com' || host === 'www.sslcommerz.com') {
+    return 'https://securepay.sslcommerz.com';
+  }
+  return safeUrl.origin;
+}
+
+export interface EndpointSyncOutcome {
+  records: Array<Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>>;
+  verifiedConnection?: boolean;
+  statusMessage?: string;
+}
+
+function mapRawPaymentRecords(
+  records: Record<string, any>[],
+  endpoint: Pick<EcommercePaymentApiEntry, 'provider' | 'label'>,
+  defaultCurrency: string
+): Array<Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>> {
+  const displayName = endpoint.label?.trim() || providerDisplayLabel(endpoint.provider);
+  const fallbackMethod = defaultMethodForProvider(endpoint.provider);
+  const nowIso = new Date().toISOString();
+  const mapped: Array<Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>> = [];
+  for (const r of records.slice(0, 500)) {
+    const paymentId = String(
+      r.paymentId ||
+        r.payment_id ||
+        r.transactionId ||
+        r.transaction_id ||
+        r.tran_id ||
+        r.val_id ||
+        r.trxId ||
+        r.trx_id ||
+        r.id ||
+        ''
+    ).trim();
+    const customerPhone = String(
+      r.customerPhone ||
+        r.phone ||
+        r.mobile ||
+        r.senderNumber ||
+        r.sender_number ||
+        r.cus_phone ||
+        ''
+    ).trim();
+    const customerName = String(
+      r.customerName ||
+        r.customer_name ||
+        r.name ||
+        r.payer ||
+        r.cus_name ||
+        'Customer'
+    ).trim();
+    if (!paymentId && !customerPhone) continue;
+    const rawNote = String(r.note || r.description || '').trim();
+    const taggedNote = rawNote || (endpoint.provider ? `Synced via ${displayName}` : '');
+    mapped.push({
+      paymentId: (paymentId || `PAY-${Date.now()}`).slice(0, 80),
+      orderNumber: String(r.orderNumber || r.order_number || r.orderId || r.invoice || '')
+        .trim()
+        .slice(0, 80),
+      customerName: customerName.slice(0, 120),
+      customerPhone: customerPhone.slice(0, 40),
+      amount: toSafeNumber(r.amount ?? r.total ?? r.store_amount, 0),
+      currency: String(r.currency || defaultCurrency || 'BDT').trim().slice(0, 10) || 'BDT',
+      method: normalizePaymentMethod(
+        r.method || r.paymentMethod || r.gateway || r.card_type,
+        fallbackMethod
+      ),
+      status: normalizePaymentStatus(r.status || r.paymentStatus || r.tran_status),
+      reference: String(
+        r.reference || r.receiver || r.account || r.bank_tran_id || r.card_issuer || ''
+      )
+        .trim()
+        .slice(0, 160),
+      note: taggedNote.slice(0, 300),
+      source: 'sync',
+      paidAt: String(r.paidAt || r.paid_at || r.tran_date || r.date || r.createdAt || nowIso),
+    });
+  }
+  return mapped;
+}
+
+async function fetchJsonSafe(
+  targetUrl: URL,
+  headers: Record<string, string>,
+  displayName: string,
+  provider: EcommercePaymentProvider | undefined,
+  secretsToRedact: string[],
+  timeoutMs = 12000
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    let resp: Response;
+    try {
+      resp = await fetch(targetUrl.toString(), {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: controller.signal,
+      });
+    } catch (fetchErr) {
+      const errMsg = fetchErr instanceof Error ? fetchErr.message : '';
+      if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+        throw new Error(`${displayName} timed out after ${Math.round(timeoutMs / 1000)} seconds. Verify the endpoint is reachable.`);
+      }
+      if (/redirect/i.test(errMsg)) {
+        throw new Error(
+          `${displayName} redirected instead of returning JSON. Use the final direct JSON API URL (not a login or web page URL).`
+        );
+      }
+      throw new Error(
+        `Could not connect to ${displayName}. Check that the URL is correct and publicly accessible.`
+      );
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    const rawText = await resp.text();
+    if (rawText.length > 5 * 1024 * 1024) {
+      throw new Error(`${displayName} response exceeded the 5 MB safety limit.`);
+    }
+
+    const trimmed = rawText.trimStart();
+    const looksLikeHtmlOrXml =
+      /^<!doctype\s+html/i.test(trimmed) ||
+      /^<html[\s>]/i.test(trimmed) ||
+      /^<\?xml/i.test(trimmed) ||
+      trimmed.startsWith('<') ||
+      contentType.includes('text/html');
+
+    if (!resp.ok) {
+      if (looksLikeHtmlOrXml) {
+        throw new Error(
+          `${displayName} returned HTTP ${resp.status} with an HTML page. Verify the API URL and credentials.`
+        );
+      }
+      throw new Error(`${displayName} returned HTTP ${resp.status}. Verify the URL and credentials.`);
+    }
+
+    if (looksLikeHtmlOrXml) {
+      if (provider === 'ssl' || isSslCommerzHost(targetUrl.hostname)) {
+        throw new Error(
+          'SSLCommerz returned an HTML page instead of JSON. Verify your Store ID, Store Password, and that you are using sandbox.sslcommerz.com or securepay.sslcommerz.com.'
+        );
+      }
+      throw new Error(
+        `${displayName} returned an HTML page instead of JSON. Make sure the URL points to a JSON payment history API endpoint (not a website or login page).`
+      );
+    }
+
+    if (!trimmed) {
+      throw new Error(`${displayName} returned an empty response.`);
+    }
+
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      throw new Error(
+        redactSecretsFromText(
+          `${displayName} returned invalid JSON. Make sure the endpoint responds with Content-Type: application/json.`,
+          secretsToRedact
+        )
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseSslCommerzValidatorPayload(
+  payload: unknown,
+  displayName: string,
+  secretsToRedact: string[]
+): { records: Record<string, any>[]; apiConnected: boolean } {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { records: [], apiConnected: false };
+  }
+  const obj = payload as Record<string, any>;
+  const apiConnect = String(obj.APIConnect || '').trim().toUpperCase();
+  const statusUpper = String(obj.status || '').trim().toUpperCase();
+
+  if (
+    apiConnect === 'INVALID_REQUEST' ||
+    apiConnect === 'FAILED' ||
+    apiConnect === 'INACTIVE' ||
+    apiConnect === 'AUTH_FAILED'
+  ) {
+    const rawReason = String(
+      obj.errorReason || obj.failedreason || obj.error || obj.message || apiConnect
+    ).trim();
+    throw new Error(
+      `${displayName} rejected your Store ID or Store Password: ${redactSecretsFromText(rawReason, secretsToRedact).slice(0, 200)}`
+    );
+  }
+
+  if (
+    (statusUpper === 'FAILED' || statusUpper === 'ERROR') &&
+    !Array.isArray(obj.element) &&
+    apiConnect !== 'DONE'
+  ) {
+    const rawReason = String(
+      obj.failedreason || obj.errorReason || obj.error || obj.message || statusUpper
+    ).trim();
+    throw new Error(
+      `${displayName} rejected the request: ${redactSecretsFromText(rawReason, secretsToRedact).slice(0, 200)}`
+    );
+  }
+
+  if (Array.isArray(obj.element)) {
+    const validElements = obj.element.filter((r: unknown) => r && typeof r === 'object');
+    return { records: validElements, apiConnected: apiConnect === 'DONE' || validElements.length > 0 };
+  }
+
+  if (obj.tran_id || obj.val_id) {
+    if (statusUpper === 'INVALID_TRANSACTION' && !obj.amount) {
+      return { records: [], apiConnected: true };
+    }
+    return { records: [obj], apiConnected: true };
+  }
+
+  return { records: [], apiConnected: apiConnect === 'DONE' };
+}
+
+export async function syncPaymentsFromEndpoint(
+  endpoint: Pick<EcommercePaymentApiEntry, 'apiUrl' | 'apiKey' | 'apiSecret' | 'provider' | 'label'>,
+  defaultCurrency = 'BDT',
+  options?: { tranId?: string; knownTranIds?: string[] }
+): Promise<EndpointSyncOutcome> {
+  const rawUrl = (endpoint.apiUrl || '').trim();
+  const displayName = endpoint.label?.trim() || providerDisplayLabel(endpoint.provider);
+  const secretsToRedact = [endpoint.apiKey || '', endpoint.apiSecret || ''];
+
+  if (!rawUrl) {
+    throw new Error(`Configure an API URL for ${displayName} before syncing.`);
+  }
+  const safeUrl = await assertSafeExternalStoreUrl(rawUrl);
+
+  // Official SSLCommerz integration (base URL, gwprocess/v4/api.php, or validator API URL)
+  if (isSslCommerzHost(safeUrl.hostname)) {
+    const envLabel = getSslCommerzEnvLabel(safeUrl.hostname);
+    const storeId =
+      endpoint.apiKey?.trim() || safeUrl.searchParams.get('store_id')?.trim() || '';
+    const storePasswd =
+      endpoint.apiSecret?.trim() || safeUrl.searchParams.get('store_passwd')?.trim() || '';
+
+    if (!storeId || !storePasswd) {
+      throw new Error(
+        `SSLCommerz (${envLabel}) requires Store ID (in the Key field) and Store Password (in the Secret field).`
+      );
+    }
+
+    const origin = getSslCommerzApiOrigin(safeUrl);
+    const pathLower = safeUrl.pathname.toLowerCase();
+    const isValidationServer = pathLower.includes('validationserverapi');
+    const explicitTranId =
+      options?.tranId?.trim() ||
+      safeUrl.searchParams.get('tran_id')?.trim() ||
+      '';
+    const explicitValId = safeUrl.searchParams.get('val_id')?.trim() || '';
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'User-Agent': 'RelayDesk-Payment-Sync/1.0',
+    };
+
+    // Single transaction lookup (explicit tran_id or val_id)
+    if (explicitTranId || explicitValId) {
+      const validatorUrl = new URL(
+        isValidationServer && explicitValId
+          ? `${origin}/validator/api/validationserverAPI.php`
+          : `${origin}/validator/api/merchantTransIDvalidationAPI.php`
+      );
+      validatorUrl.searchParams.set('store_id', storeId);
+      validatorUrl.searchParams.set('store_passwd', storePasswd);
+      validatorUrl.searchParams.set('format', 'json');
+      if (isValidationServer && explicitValId) {
+        validatorUrl.searchParams.set('val_id', explicitValId);
+      } else {
+        validatorUrl.searchParams.set('tran_id', explicitTranId);
+      }
+
+      const payload = await fetchJsonSafe(
+        validatorUrl,
+        headers,
+        displayName,
+        'ssl',
+        secretsToRedact
+      );
+      const parsed = parseSslCommerzValidatorPayload(payload, displayName, secretsToRedact);
+      if (parsed.records.length > 0) {
+        const mapped = mapRawPaymentRecords(parsed.records, endpoint, defaultCurrency);
+        return {
+          records: mapped,
+          verifiedConnection: true,
+        };
+      }
+      if (parsed.apiConnected) {
+        return {
+          records: [],
+          verifiedConnection: true,
+          statusMessage: `Connected to SSLCommerz ${envLabel} — no transaction found for "${explicitTranId || explicitValId}"`,
+        };
+      }
+      throw new Error(
+        `SSLCommerz ${envLabel} did not return transaction data. Verify your Store ID, Store Password, and Transaction ID.`
+      );
+    }
+
+    // No explicit tran_id: verify connection and check recent workspace order/payment IDs
+    const candidateIds = Array.from(
+      new Set(
+        (options?.knownTranIds ?? [])
+          .map((id) => id.trim())
+          .filter((id) => id.length >= 3 && id.length <= 64)
+      )
+    ).slice(0, 10);
+
+    const probeIds = candidateIds.length > 0 ? candidateIds : ['RELAYDESK_CONN_CHECK'];
+    const foundRaw: Record<string, any>[] = [];
+    let apiConnected = false;
+
+    for (const candidateTranId of probeIds) {
+      const validatorUrl = new URL(`${origin}/validator/api/merchantTransIDvalidationAPI.php`);
+      validatorUrl.searchParams.set('store_id', storeId);
+      validatorUrl.searchParams.set('store_passwd', storePasswd);
+      validatorUrl.searchParams.set('format', 'json');
+      validatorUrl.searchParams.set('tran_id', candidateTranId);
+
+      const payload = await fetchJsonSafe(
+        validatorUrl,
+        headers,
+        displayName,
+        'ssl',
+        secretsToRedact
+      );
+      const parsed = parseSslCommerzValidatorPayload(payload, displayName, secretsToRedact);
+      if (parsed.apiConnected) apiConnected = true;
+      if (parsed.records.length > 0) {
+        foundRaw.push(...parsed.records);
+      }
+    }
+
+    const mapped = mapRawPaymentRecords(foundRaw, endpoint, defaultCurrency);
+    if (mapped.length > 0) {
+      return {
+        records: mapped,
+        verifiedConnection: true,
+      };
+    }
+
+    if (apiConnected) {
+      const checkedNote =
+        candidateIds.length > 0
+          ? `checked ${candidateIds.length} order/payment IDs, 0 matched on SSLCommerz`
+          : 'credentials verified; use "Verify Tran ID" to import a transaction';
+      return {
+        records: [],
+        verifiedConnection: true,
+        statusMessage: `Connected to SSLCommerz ${envLabel} (${checkedNote})`,
+      };
+    }
+
+    throw new Error(
+      `Could not verify SSLCommerz ${envLabel} credentials. Please check your Store ID and Store Password.`
+    );
+  }
+
+  // Standard JSON payment history endpoint (store backend / custom gateway proxy)
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'User-Agent': 'RelayDesk-Payment-Sync/1.0',
+  };
+  if (endpoint.apiKey?.trim()) {
+    headers.Authorization = `Bearer ${endpoint.apiKey.trim()}`;
+  }
+  if (endpoint.apiSecret?.trim()) {
+    headers['X-API-Secret'] = endpoint.apiSecret.trim();
+  }
+
+  const payload = await fetchJsonSafe(
+    safeUrl,
+    headers,
+    displayName,
+    endpoint.provider,
+    secretsToRedact
+  );
+
+  let records: Record<string, any>[] = [];
+  if (Array.isArray(payload)) {
+    records = payload.filter((r) => r && typeof r === 'object');
+  } else if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, any>;
+    const statusUpper = String(obj.status || '').trim().toUpperCase();
+    if (
+      (statusUpper === 'FAILED' ||
+        statusUpper === 'ERROR' ||
+        statusUpper === 'INVALID_TRANSACTION') &&
+      !Array.isArray(obj.element) &&
+      !Array.isArray(obj.payments) &&
+      !Array.isArray(obj.transactions) &&
+      !Array.isArray(obj.data)
+    ) {
+      const rawReason = String(
+        obj.failedreason || obj.errorReason || obj.error || obj.message || statusUpper
+      ).trim();
+      const safeReason = redactSecretsFromText(rawReason, secretsToRedact).slice(0, 200);
+      throw new Error(`${displayName} rejected the request: ${safeReason}`);
+    }
+
+    for (const key of ['payments', 'transactions', 'data', 'items', 'results', 'element']) {
+      if (Array.isArray(obj[key])) {
+        records = obj[key].filter((r: unknown) => r && typeof r === 'object');
+        break;
+      }
+    }
+
+    if (!records.length) {
+      const hasSingleTxnField = Boolean(
+        obj.tran_id ||
+          obj.val_id ||
+          obj.paymentId ||
+          obj.payment_id ||
+          obj.transactionId ||
+          obj.transaction_id ||
+          obj.trxId ||
+          obj.trx_id
+      );
+      if (hasSingleTxnField) {
+        records = [obj];
+      }
+    }
+  }
+
+  if (!records.length) {
+    throw new Error(`No payment records were found in the ${displayName} response.`);
+  }
+
+  return {
+    records: mapRawPaymentRecords(records, endpoint, defaultCurrency),
+  };
+}
+
+export async function fetchPaymentsFromEndpoint(
+  endpoint: Pick<EcommercePaymentApiEntry, 'apiUrl' | 'apiKey' | 'apiSecret' | 'provider' | 'label'>,
+  defaultCurrency = 'BDT'
+): Promise<Array<Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>>> {
+  const outcome = await syncPaymentsFromEndpoint(endpoint, defaultCurrency);
+  return outcome.records;
 }
 
 export async function fetchPaymentsFromApi(
   config: EcommerceConfig
 ): Promise<Array<Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>>> {
-  const rawUrl = (config.paymentApiUrl || '').trim();
-  if (!rawUrl) {
-    throw new Error('Configure a Payment API URL first before syncing payment history.');
-  }
-  const safeUrl = await assertSafeExternalStoreUrl(rawUrl);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
-
-  try {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'User-Agent': 'RelayDesk-Payment-Sync/1.0',
-    };
-    if (config.paymentApiKey?.trim()) {
-      headers.Authorization = `Bearer ${config.paymentApiKey.trim()}`;
-    }
-
-    const resp = await fetch(safeUrl.toString(), {
-      method: 'GET',
-      headers,
-      redirect: 'error',
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      throw new Error(`Payment API returned HTTP ${resp.status}. Verify the URL and API key.`);
-    }
-
-    const rawText = await resp.text();
-    if (rawText.length > 5 * 1024 * 1024) {
-      throw new Error('Payment API response exceeded the 5 MB safety limit.');
-    }
-    const payload = JSON.parse(rawText) as unknown;
-
-    let records: Record<string, any>[] = [];
-    if (Array.isArray(payload)) {
-      records = payload.filter((r) => r && typeof r === 'object');
-    } else if (payload && typeof payload === 'object') {
-      const obj = payload as Record<string, any>;
-      for (const key of ['payments', 'transactions', 'data', 'items', 'results']) {
-        if (Array.isArray(obj[key])) {
-          records = obj[key].filter((r: unknown) => r && typeof r === 'object');
-          break;
-        }
-      }
-    }
-
-    if (!records.length) {
-      throw new Error('No payment records were found in the Payment API response.');
-    }
-
-    const nowIso = new Date().toISOString();
-    const mapped: Array<Omit<EcommercePaymentRecord, 'id' | 'createdAt' | 'updatedAt'>> = [];
-    for (const r of records.slice(0, 500)) {
-      const paymentId = String(
-        r.paymentId || r.payment_id || r.transactionId || r.transaction_id || r.trxId || r.trx_id || r.id || ''
-      ).trim();
-      const customerPhone = String(
-        r.customerPhone || r.phone || r.mobile || r.senderNumber || r.sender_number || ''
-      ).trim();
-      const customerName = String(
-        r.customerName || r.customer_name || r.name || r.payer || 'Customer'
-      ).trim();
-      if (!paymentId && !customerPhone) continue;
-      mapped.push({
-        paymentId: (paymentId || `PAY-${Date.now()}`).slice(0, 80),
-        orderNumber: String(r.orderNumber || r.order_number || r.orderId || '').trim().slice(0, 80),
-        customerName: customerName.slice(0, 120),
-        customerPhone: customerPhone.slice(0, 40),
-        amount: toSafeNumber(r.amount ?? r.total, 0),
-        currency: String(r.currency || config.currency || 'BDT').trim().slice(0, 10) || 'BDT',
-        method: normalizePaymentMethod(r.method || r.paymentMethod || r.gateway),
-        status: normalizePaymentStatus(r.status || r.paymentStatus),
-        reference: String(r.reference || r.receiver || r.account || '').trim().slice(0, 160),
-        note: String(r.note || r.description || '').trim().slice(0, 300),
-        source: 'sync',
-        paidAt: String(r.paidAt || r.paid_at || r.date || r.createdAt || nowIso),
-      });
-    }
-    return mapped;
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchPaymentsFromEndpoint(
+    {
+      provider: 'bkash',
+      label: 'Payment API',
+      apiUrl: config.paymentApiUrl || '',
+      apiKey: config.paymentApiKey || '',
+      apiSecret: '',
+    },
+    config.currency || 'BDT'
+  );
 }
 
 export function formatPaymentsForAiPrompt(

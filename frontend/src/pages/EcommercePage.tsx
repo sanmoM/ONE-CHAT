@@ -60,6 +60,7 @@ import { TableSkeleton } from '@/components/ui/query-state';
 import { StatusIndicator } from '@/components/ui/status-indicator';
 import { Switch } from '@/components/ui/switch';
 import { UnderlineTabs } from '@/components/ui/tabs';
+import { PaymentApisPanel } from '@/components/ecommerce/PaymentApisPanel';
 import { formatRelativeTime } from '@/lib/utils';
 
 const ORDER_STATUSES: EcommerceOrderStatus[] = [
@@ -652,10 +653,10 @@ export function EcommercePage() {
 
   const handleSyncPayments = async () => {
     try {
-      const res = await syncPayments.mutateAsync();
+      const res = await syncPayments.mutateAsync(undefined);
       pushToast({
         title: 'Payment history synced',
-        description: `${res.created} added, ${res.updated} updated from Payment API.`,
+        description: `${res.created} added, ${res.updated} updated from Payment APIs.`,
         variant: 'success',
       });
     } catch (err) {
@@ -1588,7 +1589,8 @@ export function EcommercePage() {
               </Select>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {config?.paymentApiUrl && (
+              {(Boolean(config?.paymentApiUrl) ||
+                (config?.paymentApis ?? []).some((a) => a.enabled)) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1596,7 +1598,7 @@ export function EcommercePage() {
                   disabled={syncPayments.isPending}
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncPayments.isPending ? 'animate-spin' : ''}`} />
-                  Sync Payment API
+                  Sync Payment APIs
                 </Button>
               )}
               <Button
@@ -1884,71 +1886,8 @@ export function EcommercePage() {
             </div>
           </div>
 
-          {/* Payment API Configuration */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400">
-                  <CreditCard className="h-4 w-4" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Payment API Configuration
-                  </h4>
-                  <p className="text-[11px] text-slate-500">
-                    Connect a Payment History JSON endpoint to sync and search payments by phone number, payment ID, or customer name.
-                  </p>
-                </div>
-              </div>
-              {config?.lastPaymentSyncStatus && (
-                <span className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  {config.lastPaymentSyncStatus}
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium mb-1">Payment API URL</label>
-                <Input
-                  value={paymentApiUrl}
-                  onChange={(e) => setPaymentApiUrl(e.target.value)}
-                  placeholder="https://yourstore.com/api/payments"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">
-                  Payment API Key / Bearer Token (Optional)
-                </label>
-                <Input
-                  type="password"
-                  value={paymentApiKeyInput}
-                  onChange={(e) => setPaymentApiKeyInput(e.target.value)}
-                  placeholder={
-                    config?.hasPaymentApiKey
-                      ? `Saved (${config.maskedPaymentApiKey}) — leave blank to keep`
-                      : 'Enter server-side Payment API key'
-                  }
-                />
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] text-slate-500">
-                Payment API credentials stay on the server only and are never exposed to the browser.
-              </p>
-              {config?.paymentApiUrl && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleSyncPayments}
-                  disabled={syncPayments.isPending}
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${syncPayments.isPending ? 'animate-spin' : ''}`} />
-                  Sync Payment API
-                </Button>
-              )}
-            </div>
-          </div>
+          {/* Multiple Payment APIs Configuration (SSL, bKash, Nagad, Bank) */}
+          <PaymentApisPanel config={config} />
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3.5 py-3 dark:border-slate-800">

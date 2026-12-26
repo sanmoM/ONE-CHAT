@@ -7,6 +7,10 @@ import {
   searchProductsByKeyword,
   verifyAndFindPaymentOrOrderLookup,
 } from './ecommerceService';
+import {
+  createDynamicPaymentLink,
+  formatPaymentLinkMessage,
+} from './paymentLinkService';
 import type {
   AiBrainEntry,
   AiKnowledgeItem,
@@ -985,6 +989,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
 
   let orderCreated: EcommerceOrder | undefined;
   let orderUpdated: EcommerceOrder | undefined;
+  let dynamicPaymentLinkSent = false;
   let cancelPrompt: { orderId: string; orderNumber: string; isBengali: boolean } | undefined;
   const isBengaliReply = /[\u0980-\u09FF]/.test(focusMessage?.content || reply);
 
@@ -1107,7 +1112,40 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
         ? 'COD'
         : 'Pending';
 
-    if (validItems.length > 0 && ordName && ordPhone && ordAddress.length >= 4) {
+    const isOnlineUnpaidOrder =
+      ordPayment !== 'COD' && ordPaymentStatus === 'Pending' && !ordPaymentRef;
+
+    if (validItems.length > 0 && isOnlineUnpaidOrder) {
+      const linkRes = await createDynamicPaymentLink({
+        workspaceId,
+        items: validItems,
+        conversationId: conversation.id,
+        contactId,
+        channel: conversation.channel,
+        source: 'ai',
+        customerName: ordName.slice(0, 120),
+        customerPhone: ordPhone.slice(0, 40),
+        customerEmail: ordEmail.slice(0, 180),
+        deliveryAddress: ordAddress.slice(0, 400),
+        city: typeof orderIntent.city === 'string' ? orderIntent.city.trim().slice(0, 80) : '',
+        paymentMethod: ordPayment,
+        note: typeof orderIntent.note === 'string' ? stripAsterisks(orderIntent.note).slice(0, 300) : '',
+      });
+      if (linkRes.ok) {
+        dynamicPaymentLinkSent = true;
+        const payMsg = formatPaymentLinkMessage({
+          link: linkRes.link,
+          paymentUrl: linkRes.paymentUrl,
+          isBengali: isBengaliReply,
+        });
+        reply = stripAsterisks(`${reply}\n\n${payMsg}`);
+      } else {
+        const failLine = isBengaliReply
+          ? `দুঃখিত, এই মুহূর্তে পেমেন্ট লিংক তৈরি করা যায়নি: ${linkRes.error}`
+          : `Sorry, we could not create a payment link right now: ${linkRes.error}`;
+        reply = stripAsterisks(`${reply}\n\n${failLine}`);
+      }
+    } else if (validItems.length > 0 && ordName && ordPhone && ordAddress.length >= 4) {
       const orderRes = await dataStore.createEcommerceOrder(workspaceId, {
         conversationId: conversation.id,
         contactId,
@@ -1258,16 +1296,49 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
         reply = stripAsterisks(`${reply}\n${label}: ${primaryMatch.productUrl}`);
       }
 
-      if (
-        (asksForPaymentUrl || Boolean(orderCreated)) &&
-        primaryMatch.paymentUrl &&
-        /^https?:\/\//i.test(primaryMatch.paymentUrl) &&
-        !reply.includes(primaryMatch.paymentUrl)
-      ) {
-        const label = isBengaliReply
-          ? `${primaryMatch.name} পেমেন্ট লিংক`
-          : `${primaryMatch.name} Payment URL`;
-        reply = stripAsterisks(`${reply}\n${label}: ${primaryMatch.paymentUrl}`);
+      if (asksForPaymentUrl && !dynamicPaymentLinkSent && !orderCreated) {
+        const normalizedForQty = normalizeDigits(latestRawText);
+        const qtyMatch = normalizedForQty.match(
+          /(?:qty|quantity|পরিমাণ|পিস)\s*[:=-]?\s*(\d{1,3})|\b(\d{1,3})\s*(?:pcs?|pc|pieces?|units?|items?|ta|ti|টি|টা|পিস)\b/i
+        );
+        const parsedQty = qtyMatch
+          ? Math.max(1, Math.min(999, Number(qtyMatch[1] || qtyMatch[2] || 1)))
+          : 1;
+        const linkRes = await createDynamicPaymentLink({
+          workspaceId,
+          items: [{ productId: primaryMatch.id, quantity: parsedQty }],
+          conversationId: conversation.id,
+          contactId,
+          channel: conversation.channel,
+          source: 'ai',
+          customerName:
+            (isRealValue(finalName) ? finalName : '') ||
+            (isRealValue(existingProfile?.collectedName) ? existingProfile!.collectedName : ''),
+          customerPhone:
+            (isRealValue(finalPhone) ? finalPhone : '') ||
+            (isRealValue(existingProfile?.collectedPhone) ? existingProfile!.collectedPhone : ''),
+          customerEmail:
+            finalEmail || existingProfile?.collectedEmail || '',
+          paymentMethod: 'bKash',
+        });
+        if (linkRes.ok) {
+          dynamicPaymentLinkSent = true;
+          const payMsg = formatPaymentLinkMessage({
+            link: linkRes.link,
+            paymentUrl: linkRes.paymentUrl,
+            isBengali: isBengaliReply,
+          });
+          reply = stripAsterisks(`${reply}\n\n${payMsg}`);
+        } else if (
+          primaryMatch.paymentUrl &&
+          /^https?:\/\//i.test(primaryMatch.paymentUrl) &&
+          !reply.includes(primaryMatch.paymentUrl)
+        ) {
+          const label = isBengaliReply
+            ? `${primaryMatch.name} পেমেন্ট লিংক`
+            : `${primaryMatch.name} Payment URL`;
+          reply = stripAsterisks(`${reply}\n${label}: ${primaryMatch.paymentUrl}`);
+        }
       }
     }
   }

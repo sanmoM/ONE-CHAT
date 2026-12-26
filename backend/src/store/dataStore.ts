@@ -34,6 +34,7 @@ import {
   ConversationModel,
   EcommerceConfigModel,
   EcommerceOrderModel,
+  EcommercePaymentLinkModel,
   EcommercePaymentRecordModel,
   EcommerceProductModel,
   InvoiceModel,
@@ -85,11 +86,15 @@ import type {
   EcommerceOrderItem,
   EcommerceOrderPaymentStatus,
   EcommerceOrderStatus,
+  EcommercePaymentApiEntry,
+  EcommercePaymentLink,
   EcommercePaymentMethod,
+  EcommercePaymentProvider,
   EcommercePaymentRecord,
   EcommercePaymentRecordStatus,
   EcommerceProduct,
   EcommercePublicConfig,
+  EcommercePublicPaymentApiEntry,
   MessengerWebhookLogEntry,
   PaymentTransaction,
   SmtpConfig,
@@ -183,6 +188,10 @@ export interface StoredUser {
   permissions?: string[];
   lastLoginAt?: string;
   twoFactorEnabled: boolean;
+  twoFactorSecret?: string;
+  twoFactorPendingSecret?: string;
+  twoFactorVerifiedAt?: string;
+  twoFactorLastStep?: number;
   avatarUrl?: string;
 }
 
@@ -280,6 +289,7 @@ const mem = {
   ecommerceProducts: [] as Array<EcommerceProduct & { workspaceId: string }>,
   ecommerceOrders: [] as Array<EcommerceOrder & { workspaceId: string }>,
   ecommercePayments: [] as Array<EcommercePaymentRecord & { workspaceId: string }>,
+  ecommercePaymentLinks: [] as EcommercePaymentLink[],
   ecommerceSeededWorkspaces: new Set<string>(),
 };
 
@@ -301,6 +311,7 @@ function createDefaultEcommerceConfig(): EcommerceConfig {
     advancePaymentNumber: '01870988047',
     paymentApiUrl: '',
     paymentApiKey: '',
+    paymentApis: [],
     lastPaymentSyncAt: '',
     lastPaymentSyncStatus: '',
     lastSyncedAt: '',
@@ -579,7 +590,65 @@ function maskSecret(val?: string): string {
   return `${clean.slice(0, 3)}••••${clean.slice(-3)}`;
 }
 
+function normalizeStoredPaymentApis(raw: unknown): EcommercePaymentApiEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const validProviders = new Set<string>(['ssl', 'bkash', 'nagad', 'bank']);
+  const out: EcommercePaymentApiEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const apiUrl = String(obj.apiUrl || '').trim();
+    const id = String(obj.id || '').trim();
+    if (!id || !apiUrl) continue;
+    const prov = String(obj.provider || 'bkash').toLowerCase();
+    const provider: EcommercePaymentProvider = validProviders.has(prov)
+      ? (prov as EcommercePaymentProvider)
+      : 'bkash';
+    out.push({
+      id,
+      provider,
+      label: String(obj.label || '').trim(),
+      apiUrl,
+      apiKey: decryptSecret(String(obj.apiKey || '')),
+      apiSecret: decryptSecret(String(obj.apiSecret || '')),
+      enabled: obj.enabled !== false,
+      lastSyncedAt: String(obj.lastSyncedAt || ''),
+      lastSyncStatus: String(obj.lastSyncStatus || ''),
+    });
+  }
+  return out;
+}
+
+function serializePaymentApisForStorage(
+  list: EcommercePaymentApiEntry[]
+): EcommercePaymentApiEntry[] {
+  return list.map((entry) => ({
+    ...entry,
+    apiKey: entry.apiKey ? encryptSecret(entry.apiKey) : '',
+    apiSecret: entry.apiSecret ? encryptSecret(entry.apiSecret) : '',
+  }));
+}
+
+function toPublicPaymentApiEntry(
+  entry: EcommercePaymentApiEntry
+): EcommercePublicPaymentApiEntry {
+  return {
+    id: entry.id,
+    provider: entry.provider,
+    label: entry.label,
+    apiUrl: entry.apiUrl,
+    hasApiKey: Boolean(entry.apiKey && entry.apiKey.trim()),
+    maskedApiKey: maskSecret(entry.apiKey),
+    hasApiSecret: Boolean(entry.apiSecret && entry.apiSecret.trim()),
+    maskedApiSecret: maskSecret(entry.apiSecret),
+    enabled: entry.enabled !== false,
+    lastSyncedAt: entry.lastSyncedAt || '',
+    lastSyncStatus: entry.lastSyncStatus || '',
+  };
+}
+
 export function toPublicEcommerceConfig(cfg: EcommerceConfig): EcommercePublicConfig {
+  const paymentApis = (cfg.paymentApis || []).map(toPublicPaymentApiEntry);
   return {
     enabled: cfg.enabled,
     storeName: cfg.storeName,
@@ -599,6 +668,7 @@ export function toPublicEcommerceConfig(cfg: EcommerceConfig): EcommercePublicCo
     paymentApiUrl: cfg.paymentApiUrl || '',
     hasPaymentApiKey: Boolean(cfg.paymentApiKey && cfg.paymentApiKey.trim()),
     maskedPaymentApiKey: maskSecret(cfg.paymentApiKey),
+    paymentApis,
     lastPaymentSyncAt: cfg.lastPaymentSyncAt || '',
     lastPaymentSyncStatus: cfg.lastPaymentSyncStatus || '',
     lastSyncedAt: cfg.lastSyncedAt || '',
@@ -875,6 +945,10 @@ export const dataStore = {
         | 'email'
         | 'passwordHash'
         | 'twoFactorEnabled'
+        | 'twoFactorSecret'
+        | 'twoFactorPendingSecret'
+        | 'twoFactorVerifiedAt'
+        | 'twoFactorLastStep'
         | 'role'
         | 'status'
         | 'useCustomPermissions'
@@ -4423,11 +4497,15 @@ export const dataStore = {
       }
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
       void _w;
-      return {
+      const merged = {
         ...createDefaultEcommerceConfig(),
         ...(rest as Partial<EcommerceConfig>),
-        advancePaymentNumber:
-          (rest as Partial<EcommerceConfig>).advancePaymentNumber?.trim() || '01870988047',
+      };
+      return {
+        ...merged,
+        advancePaymentNumber: merged.advancePaymentNumber?.trim() || '01870988047',
+        paymentApiKey: decryptSecret(merged.paymentApiKey || ''),
+        paymentApis: normalizeStoredPaymentApis(merged.paymentApis),
       };
     }
     const existing = mem.ecommerceConfigs.get(workspaceId);
@@ -4437,6 +4515,8 @@ export const dataStore = {
     return {
       ...structuredClone(existing),
       advancePaymentNumber: existing.advancePaymentNumber?.trim() || '01870988047',
+      paymentApiKey: decryptSecret(existing.paymentApiKey || ''),
+      paymentApis: normalizeStoredPaymentApis(existing.paymentApis),
     };
   },
 
@@ -4494,6 +4574,8 @@ export const dataStore = {
         : patch.paymentApiKey !== undefined && patch.paymentApiKey.trim() !== ''
         ? patch.paymentApiKey.trim()
         : current.paymentApiKey || '',
+      paymentApis:
+        patch.paymentApis !== undefined ? patch.paymentApis : current.paymentApis || [],
       lastPaymentSyncAt:
         patch.lastPaymentSyncAt !== undefined
           ? patch.lastPaymentSyncAt
@@ -4508,16 +4590,118 @@ export const dataStore = {
         patch.lastSyncStatus !== undefined ? patch.lastSyncStatus : current.lastSyncStatus,
       updatedAt: new Date().toISOString(),
     };
+    const stored: EcommerceConfig = {
+      ...next,
+      paymentApiKey: next.paymentApiKey ? encryptSecret(next.paymentApiKey) : '',
+      paymentApis: serializePaymentApisForStorage(next.paymentApis),
+    };
     if (isMongoConnected()) {
       await EcommerceConfigModel.findOneAndUpdate(
         { workspaceId },
-        { $set: { workspaceId, ...next } },
+        { $set: { workspaceId, ...stored } },
         { upsert: true, new: true }
       );
       return next;
     }
-    mem.ecommerceConfigs.set(workspaceId, structuredClone(next));
+    mem.ecommerceConfigs.set(workspaceId, structuredClone(stored));
     return structuredClone(next);
+  },
+
+  async upsertEcommercePaymentApi(
+    workspaceId: string,
+    input: {
+      id?: string;
+      provider: EcommercePaymentProvider;
+      label: string;
+      apiUrl: string;
+      apiKey?: string;
+      apiSecret?: string;
+      clearApiKey?: boolean;
+      clearApiSecret?: boolean;
+      enabled?: boolean;
+    }
+  ): Promise<{ config: EcommerceConfig; entry: EcommercePaymentApiEntry; created: boolean }> {
+    const current = await this.getEcommerceConfig(workspaceId);
+    const list = [...(current.paymentApis || [])];
+    const existingIdx = input.id ? list.findIndex((p) => p.id === input.id) : -1;
+
+    if (existingIdx >= 0) {
+      const prev = list[existingIdx];
+      const updatedEntry: EcommercePaymentApiEntry = {
+        ...prev,
+        provider: input.provider,
+        label: input.label.trim(),
+        apiUrl: input.apiUrl.trim(),
+        apiKey: input.clearApiKey
+          ? ''
+          : input.apiKey !== undefined && input.apiKey.trim() !== ''
+          ? input.apiKey.trim()
+          : prev.apiKey || '',
+        apiSecret: input.clearApiSecret
+          ? ''
+          : input.apiSecret !== undefined && input.apiSecret.trim() !== ''
+          ? input.apiSecret.trim()
+          : prev.apiSecret || '',
+        enabled: input.enabled !== undefined ? input.enabled : prev.enabled,
+      };
+      list[existingIdx] = updatedEntry;
+      const config = await this.updateEcommerceConfig(workspaceId, { paymentApis: list });
+      return { config, entry: updatedEntry, created: false };
+    }
+
+    const newEntry: EcommercePaymentApiEntry = {
+      id: `papi_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      provider: input.provider,
+      label: input.label.trim(),
+      apiUrl: input.apiUrl.trim(),
+      apiKey: input.apiKey?.trim() || '',
+      apiSecret: input.apiSecret?.trim() || '',
+      enabled: input.enabled !== false,
+      lastSyncedAt: '',
+      lastSyncStatus: '',
+    };
+    list.push(newEntry);
+    const config = await this.updateEcommerceConfig(workspaceId, { paymentApis: list });
+    return { config, entry: newEntry, created: true };
+  },
+
+  async deleteEcommercePaymentApi(
+    workspaceId: string,
+    apiId: string
+  ): Promise<{ config: EcommerceConfig; removed: EcommercePaymentApiEntry | null }> {
+    const current = await this.getEcommerceConfig(workspaceId);
+    const list = [...(current.paymentApis || [])];
+    const idx = list.findIndex((p) => p.id === apiId);
+    if (idx < 0) {
+      return { config: current, removed: null };
+    }
+    const [removed] = list.splice(idx, 1);
+    const config = await this.updateEcommerceConfig(workspaceId, { paymentApis: list });
+    return { config, removed };
+  },
+
+  async updateEcommercePaymentApiSyncStatuses(
+    workspaceId: string,
+    updates: Array<{ id: string; lastSyncedAt: string; lastSyncStatus: string }>,
+    overallStatus?: string
+  ): Promise<EcommerceConfig> {
+    const current = await this.getEcommerceConfig(workspaceId);
+    const updateMap = new Map(updates.map((u) => [u.id, u]));
+    const nextList = (current.paymentApis || []).map((entry) => {
+      const upd = updateMap.get(entry.id);
+      if (!upd) return entry;
+      return {
+        ...entry,
+        lastSyncedAt: upd.lastSyncedAt,
+        lastSyncStatus: upd.lastSyncStatus,
+      };
+    });
+    const nowIso = new Date().toISOString();
+    return this.updateEcommerceConfig(workspaceId, {
+      paymentApis: nextList,
+      lastPaymentSyncAt: nowIso,
+      ...(overallStatus !== undefined ? { lastPaymentSyncStatus: overallStatus } : {}),
+    });
   },
 
   async listEcommerceProducts(
@@ -5308,5 +5492,116 @@ export const dataStore = {
     mem.ecommercePayments = mem.ecommercePayments.filter(
       (p) => !(p.workspaceId === workspaceId && p.id === id)
     );
+  },
+
+  async createEcommercePaymentLink(link: EcommercePaymentLink): Promise<EcommercePaymentLink> {
+    if (isMongoConnected()) {
+      const created = await EcommercePaymentLinkModel.create(link);
+      return stripMongoMeta(created.toObject()) as EcommercePaymentLink;
+    }
+    mem.ecommercePaymentLinks.unshift(structuredClone(link));
+    return structuredClone(link);
+  },
+
+  async findEcommercePaymentLinkByTokenHash(tokenHash: string): Promise<EcommercePaymentLink | null> {
+    if (isMongoConnected()) {
+      const doc = await EcommercePaymentLinkModel.findOne({ tokenHash }).lean<Record<string, any>>();
+      return doc ? (stripMongoMeta(doc) as EcommercePaymentLink) : null;
+    }
+    const found = mem.ecommercePaymentLinks.find((l) => l.tokenHash === tokenHash);
+    return found ? structuredClone(found) : null;
+  },
+
+  async findEcommercePaymentLinkByTranId(tranId: string): Promise<EcommercePaymentLink | null> {
+    if (isMongoConnected()) {
+      const doc = await EcommercePaymentLinkModel.findOne({ tranId }).lean<Record<string, any>>();
+      return doc ? (stripMongoMeta(doc) as EcommercePaymentLink) : null;
+    }
+    const found = mem.ecommercePaymentLinks.find((l) => l.tranId === tranId);
+    return found ? structuredClone(found) : null;
+  },
+
+  async findEcommercePaymentLinkById(
+    workspaceId: string,
+    id: string
+  ): Promise<EcommercePaymentLink | null> {
+    if (isMongoConnected()) {
+      const doc = await EcommercePaymentLinkModel.findOne({ workspaceId, id }).lean<Record<string, any>>();
+      return doc ? (stripMongoMeta(doc) as EcommercePaymentLink) : null;
+    }
+    const found = mem.ecommercePaymentLinks.find((l) => l.workspaceId === workspaceId && l.id === id);
+    return found ? structuredClone(found) : null;
+  },
+
+  async listEcommercePaymentLinks(workspaceId: string): Promise<EcommercePaymentLink[]> {
+    if (isMongoConnected()) {
+      const docs = await EcommercePaymentLinkModel.find({ workspaceId })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs) as EcommercePaymentLink[];
+    }
+    return structuredClone(
+      mem.ecommercePaymentLinks
+        .filter((l) => l.workspaceId === workspaceId)
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+        .slice(0, 100)
+    );
+  },
+
+  async updateEcommercePaymentLink(
+    id: string,
+    patch: Partial<EcommercePaymentLink>
+  ): Promise<EcommercePaymentLink | null> {
+    const nextPatch = { ...patch, updatedAt: new Date().toISOString() };
+    if (isMongoConnected()) {
+      const doc = await EcommercePaymentLinkModel.findOneAndUpdate(
+        { id },
+        { $set: nextPatch },
+        { new: true }
+      ).lean<Record<string, any>>();
+      return doc ? (stripMongoMeta(doc) as EcommercePaymentLink) : null;
+    }
+    const idx = mem.ecommercePaymentLinks.findIndex((l) => l.id === id);
+    if (idx < 0) return null;
+    mem.ecommercePaymentLinks[idx] = { ...mem.ecommercePaymentLinks[idx], ...nextPatch };
+    return structuredClone(mem.ecommercePaymentLinks[idx]);
+  },
+
+  async claimPendingPaymentLinkForPayment(
+    id: string,
+    patch: Partial<EcommercePaymentLink>
+  ): Promise<EcommercePaymentLink | null> {
+    const nowIso = new Date().toISOString();
+    const updateFields = { ...patch, status: 'paid' as const, paidAt: patch.paidAt || nowIso, updatedAt: nowIso };
+    if (isMongoConnected()) {
+      const doc = await EcommercePaymentLinkModel.findOneAndUpdate(
+        { id, status: 'pending' },
+        { $set: updateFields },
+        { new: true }
+      ).lean<Record<string, any>>();
+      return doc ? (stripMongoMeta(doc) as EcommercePaymentLink) : null;
+    }
+    const idx = mem.ecommercePaymentLinks.findIndex((l) => l.id === id && l.status === 'pending');
+    if (idx < 0) return null;
+    mem.ecommercePaymentLinks[idx] = { ...mem.ecommercePaymentLinks[idx], ...updateFields };
+    return structuredClone(mem.ecommercePaymentLinks[idx]);
+  },
+
+  async revertPaymentLinkToPending(id: string): Promise<void> {
+    const nowIso = new Date().toISOString();
+    if (isMongoConnected()) {
+      await EcommercePaymentLinkModel.updateOne(
+        { id },
+        { $set: { status: 'pending', paidAt: '', updatedAt: nowIso } }
+      );
+      return;
+    }
+    const idx = mem.ecommercePaymentLinks.findIndex((l) => l.id === id);
+    if (idx >= 0) {
+      mem.ecommercePaymentLinks[idx].status = 'pending';
+      mem.ecommercePaymentLinks[idx].paidAt = '';
+      mem.ecommercePaymentLinks[idx].updatedAt = nowIso;
+    }
   },
 };

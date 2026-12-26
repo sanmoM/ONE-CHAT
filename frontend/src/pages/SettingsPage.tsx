@@ -5,7 +5,6 @@ import {
   Laptop,
   Plus,
   Search,
-  ShieldCheck,
   Smartphone,
   Trash2,
   Webhook,
@@ -25,6 +24,7 @@ import { isSocketLiveMode } from '@/services/socketClient';
 import { useAppStore } from '@/store/useAppStore';
 import { ActiveSession, ApiKeyRecord, AuditLogEntry } from '@/types';
 import { SmtpSettingsPanel } from '@/components/settings/SmtpSettingsPanel';
+import { TwoFactorPanel } from '@/components/settings/TwoFactorPanel';
 import { UsersRolesPanel } from '@/components/settings/UsersRolesPanel';
 import { hasClientPermission } from '@/lib/rbac';
 import { Button } from '@/components/ui/button';
@@ -103,8 +103,6 @@ export function SettingsPage() {
   const [enforceSsoForAgents, setEnforceSsoForAgents] = useState(false);
 
   // Security
-  const [twoFactor, setTwoFactor] = useState(true);
-  const [totpCode, setTotpCode] = useState('');
   const [sessionToRevoke, setSessionToRevoke] = useState<ActiveSession | null>(null);
 
   // Notifications (backed by persisted store)
@@ -466,54 +464,7 @@ export function SettingsPage() {
 
         {settingsTab === 'security' && (
           <div className="space-y-6">
-            <div className="max-w-xl space-y-4 pb-6 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                    Two-Factor Authentication (TOTP)
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Protect your agent account with an authenticator app verification step.
-                  </p>
-                </div>
-                <Switch checked={twoFactor} onCheckedChange={setTwoFactor} />
-              </div>
-
-              {twoFactor && (
-                <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50/70 dark:bg-slate-950">
-                  <div className="text-xs space-y-1">
-                    <p className="font-medium text-slate-900 dark:text-slate-100">
-                      Authenticator Verification
-                    </p>
-                    <p className="text-slate-500">
-                      Test a 6-digit verification code from your authenticator app:
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Input
-                      className="w-28 h-8 font-mono text-xs text-center"
-                      placeholder="123456"
-                      maxLength={6}
-                      value={totpCode}
-                      onChange={(e) => setTotpCode(e.target.value)}
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        if (totpCode.length === 6) {
-                          pushToast({ title: '2FA code verified', variant: 'success' });
-                          setTotpCode('');
-                        }
-                      }}
-                    >
-                      Verify
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
+            <TwoFactorPanel />
 
             <div className="space-y-3">
               <div>

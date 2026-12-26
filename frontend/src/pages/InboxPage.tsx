@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   Clock,
+  CreditCard,
   Inbox,
   Languages,
   Loader2,
@@ -43,6 +44,7 @@ import {
 import { useAppStore } from '@/store/useAppStore';
 import { ChannelType, Conversation, ConversationStatus, Message } from '@/types';
 import { Avatar } from '@/components/ui/avatar';
+import { SendPaymentLinkModal } from '@/components/inbox/SendPaymentLinkModal';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { EmptyState } from '@/components/ui/status-indicator';
@@ -106,6 +108,7 @@ export function InboxPage() {
   const [channelFilter, setChannelFilter] = useState<ChannelType | 'all'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
+  const [paymentLinkOpen, setPaymentLinkOpen] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [pendingAttachment, setPendingAttachment] = useState<Message['attachment'] | null>(null);
   const [showQuickReplies, setShowQuickReplies] = useState(false);
@@ -1156,6 +1159,15 @@ export function InboxPage() {
                     type="button"
                     variant="outline"
                     size="sm"
+                    onClick={() => setPaymentLinkOpen(true)}
+                  >
+                    <CreditCard className="h-3.5 w-3.5" />
+                    Payment Link
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Paperclip className="h-3.5 w-3.5" />
@@ -1448,6 +1460,18 @@ export function InboxPage() {
         <div className="flex-1 flex items-center justify-center p-8 text-sm text-slate-500">
           Select a conversation from the queue to inspect messages.
         </div>
+      )}
+      {activeConversation && (
+        <SendPaymentLinkModal
+          open={paymentLinkOpen}
+          onClose={() => setPaymentLinkOpen(false)}
+          conversationId={activeConversation.id}
+          contactId={activeContact?.id}
+          channel={activeConversation.channel}
+          customerName={activeContact?.name}
+          customerPhone={activeContact?.phone}
+          customerEmail={activeContact?.email}
+        />
       )}
     </div>
   );

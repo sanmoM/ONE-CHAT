@@ -787,11 +787,36 @@ export function useSeedDemoEcommercePaymentsMutation() {
   });
 }
 
+export function useCreatePaymentApiMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.createPaymentApi,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useUpdatePaymentApiMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.updatePaymentApi,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
+export function useDeletePaymentApiMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ecommerceApi.deletePaymentApi,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+  });
+}
+
 export function useSyncEcommercePaymentsMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ecommerceApi.syncPayments,
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
+    mutationFn: (params?: string | { apiId?: string; tranId?: string }) =>
+      ecommerceApi.syncPayments(params),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.ecommerce }),
   });
 }
 

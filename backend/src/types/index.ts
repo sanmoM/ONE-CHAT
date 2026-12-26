@@ -449,6 +449,34 @@ export interface TelegramWebhookLogEntry {
 
 export type EcommercePlatform = 'manual' | 'woocommerce' | 'shopify' | 'custom';
 
+export type EcommercePaymentProvider = 'ssl' | 'bkash' | 'nagad' | 'bank';
+
+export interface EcommercePaymentApiEntry {
+  id: string;
+  provider: EcommercePaymentProvider;
+  label: string;
+  apiUrl: string;
+  apiKey: string;
+  apiSecret: string;
+  enabled: boolean;
+  lastSyncedAt?: string;
+  lastSyncStatus?: string;
+}
+
+export interface EcommercePublicPaymentApiEntry {
+  id: string;
+  provider: EcommercePaymentProvider;
+  label: string;
+  apiUrl: string;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  hasApiSecret: boolean;
+  maskedApiSecret: string;
+  enabled: boolean;
+  lastSyncedAt?: string;
+  lastSyncStatus?: string;
+}
+
 export interface EcommerceConfig {
   enabled: boolean;
   storeName: string;
@@ -466,6 +494,7 @@ export interface EcommerceConfig {
   advancePaymentNumber: string;
   paymentApiUrl: string;
   paymentApiKey: string;
+  paymentApis: EcommercePaymentApiEntry[];
   lastPaymentSyncAt?: string;
   lastPaymentSyncStatus?: string;
   lastSyncedAt?: string;
@@ -492,6 +521,7 @@ export interface EcommercePublicConfig {
   paymentApiUrl: string;
   hasPaymentApiKey: boolean;
   maskedPaymentApiKey: string;
+  paymentApis: EcommercePublicPaymentApiEntry[];
   lastPaymentSyncAt?: string;
   lastPaymentSyncStatus?: string;
   lastSyncedAt?: string;
@@ -587,6 +617,53 @@ export interface EcommercePaymentRecord {
   note?: string;
   source: 'demo' | 'sync' | 'manual';
   paidAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type EcommercePaymentLinkStatus = 'pending' | 'paid' | 'expired' | 'cancelled';
+
+export interface EcommercePaymentLinkItem {
+  productId: string;
+  productName: string;
+  sku?: string;
+  imageUrl?: string;
+  quantity: number;
+  unitPrice: number;
+  variant?: string;
+  lineTotal: number;
+}
+
+export interface EcommercePaymentLink {
+  id: string;
+  workspaceId: string;
+  tokenHash: string;
+  tranId: string;
+  conversationId?: string;
+  contactId?: string;
+  channel: ChannelType;
+  source: 'ai' | 'manual';
+  items: EcommercePaymentLinkItem[];
+  subtotal: number;
+  deliveryCharge: number;
+  total: number;
+  currency: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  deliveryAddress?: string;
+  city?: string;
+  note?: string;
+  paymentMethod: EcommercePaymentMethod;
+  gatewayProvider: 'relaydesk' | 'sslcommerz';
+  status: EcommercePaymentLinkStatus;
+  orderId?: string;
+  orderNumber?: string;
+  paymentId?: string;
+  paymentReference?: string;
+  valId?: string;
+  paidAt?: string;
+  expiresAt: string;
   createdAt: string;
   updatedAt: string;
 }
