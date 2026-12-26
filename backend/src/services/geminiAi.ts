@@ -728,7 +728,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
           '- Whenever the customer asks about any product, price, stock, quantity, size/variant, or details, match it strictly against the Store Product Catalog below and clearly share the exact Product Name, Price (and Sale Price if available), Stock Quantity available, Variants, and key details.',
           '- NEVER invent a product, price, stock number, URL, or payment link that is not listed in the catalog below. If no matching product is found, politely say it is currently unavailable or not found in the catalog.',
           '- PRODUCT IMAGE & LINK RULE: If the customer asks to see a product image/photo/pic (ছবি, ইমেজ, পিক, পিকচার, দেখতে চাই, image, photo, pic), set productMediaIntent.sendImage to true and productMediaIntent.productId to the matching Product ID. Also share the Product URL (if listed) and external Image URL (if it starts with http/https). NEVER paste raw base64 data: URLs into text.',
-          '- PRODUCT PAYMENT URL RULE: If the customer wants to pay for a product or asks for a payment link/URL (পেমেন্ট, পেইমেন্ট, payment, pay, pay link, কিভাবে টাকা দিবো, online pay), ALWAYS reply with that matched product exact Payment URL (if listed in the catalog).',
+          '- PRODUCT PAYMENT URL RULE: If the customer wants to pay online or asks for a payment link/URL (পেমেন্ট, পেইমেন্ট, payment, pay, pay link, কিভাবে টাকা দিবো, online pay), set paymentLinkIntent.sendLink to true, set paymentLinkIntent.productId to the exact matched Product ID, and set paymentLinkIntent.quantity to the EXACT quantity the customer requested across the entire conversation history (default 1 ONLY if they never mentioned a quantity). Do NOT write a fake payment URL yourself — our server will calculate the exact total (current price × quantity + delivery) and append the live checkout URL automatically.',
           '- If the customer wants to ORDER a product: first verify the requested quantity is available in stock. Then check if we have ALL required order details: (1) exact Product ID and Quantity, (2) Customer Full Name, (3) Mobile Number, (4) Full Delivery Address.',
           '- If ANY of those order details are missing, set shouldCreateOrder to false and politely ask ONLY for the missing details in the customer language.',
           '- Only when the customer clearly confirms they want to place the order AND all required details (Product ID, Quantity, Name, Mobile Number, Delivery Address) are known (either from saved record or conversation), set shouldCreateOrder to true and fill orderIntent accurately. Set paymentMethod and paymentStatus accurately: use paymentStatus "Paid" ONLY if the customer explicitly confirmed they already paid (or gave a valid TrxID/reference), "COD" for Cash on Delivery (default when ordering without online payment), or "Pending" if they selected bKash/Nagad/Rocket/Card/Bank and have not paid yet. Do NOT write a fake order number or payment ID yourself — our server will automatically create the real order, log payment history, update product stock, and append the official Order Confirmation receipt to your reply.',
@@ -874,6 +874,22 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
                   },
                   required: ['sendImage'],
                 },
+                paymentLinkIntent: {
+                  type: 'object',
+                  description:
+                    'Fill whenever the customer wants to pay online or asks for a payment link, even if delivery address is not provided yet. Always capture the exact productId and quantity requested in the conversation.',
+                  properties: {
+                    sendLink: { type: 'boolean' },
+                    productId: { type: 'string' },
+                    quantity: { type: 'integer' },
+                    variant: { type: 'string' },
+                    paymentMethod: {
+                      type: 'string',
+                      enum: ['bKash', 'Nagad', 'Rocket', 'Card', 'Bank', 'Other'],
+                    },
+                  },
+                  required: ['sendLink'],
+                },
               }
             : {}),
           ...(customerOrders.length > 0
@@ -935,6 +951,16 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       }
     | undefined;
 
+  let paymentLinkIntent:
+    | {
+        sendLink?: boolean;
+        productId?: string;
+        quantity?: number;
+        variant?: string;
+        paymentMethod?: string;
+      }
+    | undefined;
+
   try {
     const parsed = JSON.parse(rawText) as {
       reply?: unknown;
@@ -945,6 +971,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       orderIntent?: typeof orderIntent;
       cancelIntent?: typeof cancelIntent;
       productMediaIntent?: typeof productMediaIntent;
+      paymentLinkIntent?: typeof paymentLinkIntent;
     };
     if (typeof parsed.reply === 'string') reply = parsed.reply;
     if (typeof parsed.extractedName === 'string') extractedName = parsed.extractedName.trim();
@@ -959,6 +986,9 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     }
     if (parsed.productMediaIntent && typeof parsed.productMediaIntent === 'object') {
       productMediaIntent = parsed.productMediaIntent;
+    }
+    if (parsed.paymentLinkIntent && typeof parsed.paymentLinkIntent === 'object') {
+      paymentLinkIntent = parsed.paymentLinkIntent;
     }
   } catch {
     reply = rawText;
@@ -1243,7 +1273,12 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     const asksForProductUrl =
       /(link|url|website|page|লিংক|ইউআরএল|ওয়েবসাইট)/i.test(latestRawText);
 
-    const requestedProdId = productMediaIntent?.productId?.trim();
+    const requestedProdId = (
+      paymentLinkIntent?.productId ||
+      orderIntent?.items?.[0]?.productId ||
+      productMediaIntent?.productId ||
+      ''
+    ).trim();
     const primaryMatch =
       (requestedProdId
         ? ecommerceProducts.find((p) => p.id === requestedProdId && p.active)
@@ -1296,30 +1331,131 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
         reply = stripAsterisks(`${reply}\n${label}: ${primaryMatch.productUrl}`);
       }
 
-      if (asksForPaymentUrl && !dynamicPaymentLinkSent && !orderCreated) {
-        const normalizedForQty = normalizeDigits(latestRawText);
-        const qtyMatch = normalizedForQty.match(
-          /(?:qty|quantity|পরিমাণ|পিস)\s*[:=-]?\s*(\d{1,3})|\b(\d{1,3})\s*(?:pcs?|pc|pieces?|units?|items?|ta|ti|টি|টা|পিস)\b/i
-        );
-        const parsedQty = qtyMatch
-          ? Math.max(1, Math.min(999, Number(qtyMatch[1] || qtyMatch[2] || 1)))
-          : 1;
+      if ((asksForPaymentUrl || paymentLinkIntent?.sendLink) && !dynamicPaymentLinkSent && !orderCreated) {
+        const extractQtyFromText = (raw: string): number | null => {
+          const cleaned = normalizeDigits(raw)
+            // strip URLs, emails, refs, phones, currency amounts, address numbers
+            .replace(/https?:\/\/\S+/gi, ' ')
+            .replace(/\S+@\S+/g, ' ')
+            .replace(/\b(?:ord|pay|rdk|trx|txn)[-_]?[a-z0-9-]+\b/gi, ' ')
+            .replace(/(?:\+?88)?01\d{9}/g, ' ')
+            .replace(/\b\d{7,}\b/g, ' ')
+            .replace(/\b\d+(?:\.\d+)?\s*(?:bdt|tk|taka|usd|টাকা)\b/gi, ' ')
+            .replace(/\b(?:house|road|rd|level|floor|sector|block|flat|holding|apt|zip|post|postcode|dhaka)\s*[:#-]?\s*\d{1,5}\b/gi, ' ');
+
+          const explicit = cleaned.match(
+            /(?:qty|quantity|পরিমাণ|কয়টা|কোয়ান্টিটি)\s*[:=-]?\s*(\d{1,3})/i
+          );
+          if (explicit) {
+            const n = Number(explicit[1]);
+            if (n >= 1 && n <= 999) return Math.floor(n);
+          }
+
+          const withUnit = cleaned.match(
+            /(\d{1,3})\s*(?:pcs?|pc|pieces?|pice|pics|units?|items?|ta|ti|x|×|টি|টা|পিস|খানা|খান|জোড়া)/i
+          );
+          if (withUnit) {
+            const n = Number(withUnit[1]);
+            if (n >= 1 && n <= 999) return Math.floor(n);
+          }
+
+          const multPrefix = cleaned.match(/(?:^|\s)[x×]\s*(\d{1,3})(?:\s|$|[,.!?])/i);
+          if (multPrefix) {
+            const n = Number(multPrefix[1]);
+            if (n >= 1 && n <= 999) return Math.floor(n);
+          }
+
+          const actionPrefix = cleaned.match(
+            /(?:order|need|want|buy|give\s+me|send|lagbe|chai|nibo|niye|অর্ডার|লাগবে|চাই|নিব|নিবো|দরকার|পাঠান)\s+(\d{1,3})(?:\s|$|[,.!?])/i
+          );
+          if (actionPrefix) {
+            const n = Number(actionPrefix[1]);
+            if (n >= 1 && n <= 999) return Math.floor(n);
+          }
+
+          const wordMap: Array<[RegExp, number]> = [
+            [/(?:^|\s)(?:দশ(?:টা|টি|পিস)?|dosh\s*(?:ta|ti|pcs?)?|\bten\b)(?=\s|$|[,.!?])/i, 10],
+            [/(?:^|\s)(?:নয়(?:টা|টি|পিস)?|নয়(?:টা|টি|পিস)?|noy\s*(?:ta|ti|pcs?)?|\bnine\b)(?=\s|$|[,.!?])/i, 9],
+            [/(?:^|\s)(?:আট(?:টা|টি|পিস)?|\baat\s*(?:ta|ti|pcs?)?|\beight\b)(?=\s|$|[,.!?])/i, 8],
+            [/(?:^|\s)(?:সাত(?:টা|টি|পিস)?|\bsat\s*(?:ta|ti|pcs?)?|\bseven\b)(?=\s|$|[,.!?])/i, 7],
+            [/(?:^|\s)(?:ছয়(?:টা|টি|পিস)?|ছয়(?:টা|টি|পিস)?|\bchoy\s*(?:ta|ti|pcs?)?|\bsix\b)(?=\s|$|[,.!?])/i, 6],
+            [/(?:^|\s)(?:পাঁচ(?:টা|টি|পিস)?|\bpach\s*(?:ta|ti|pcs?)?|\bpaach\s*(?:ta|ti|pcs?)?|\bfive\b)(?=\s|$|[,.!?])/i, 5],
+            [/(?:^|\s)(?:চার(?:টা|টি|পিস)?|\bchar\s*(?:ta|ti|pcs?)?|\bcharta\b|\bfour\b)(?=\s|$|[,.!?])/i, 4],
+            [/(?:^|\s)(?:তিন(?:টা|টি|পিস)?|\btin\s*(?:ta|ti|pcs?)?|\btinta\b|\bthree\b)(?=\s|$|[,.!?])/i, 3],
+            [/(?:^|\s)(?:দুই(?:টা|টি|পিস)?|দুটি|\bdui\s*(?:ta|ti|pcs?)?|\bduita\b|\btwo\b)(?=\s|$|[,.!?])/i, 2],
+            [/(?:^|\s)(?:একটা|একটি|\bek\s*(?:ta|ti|pcs?)\b|\bone\s+(?:pc|pcs|piece|item|unit)\b)(?=\s|$|[,.!?])/i, 1],
+          ];
+          for (const [re, val] of wordMap) {
+            if (re.test(cleaned)) return val;
+          }
+          return null;
+        };
+
+        const aiLinkQty =
+          Number.isFinite(Number(paymentLinkIntent?.quantity)) && Number(paymentLinkIntent?.quantity) >= 1
+            ? Math.min(999, Math.floor(Number(paymentLinkIntent!.quantity)))
+            : null;
+        const aiOrderQty = (() => {
+          const hit = orderIntent?.items?.find((it) => it?.productId === primaryMatch.id);
+          const q = Number(hit?.quantity);
+          return Number.isFinite(q) && q >= 1 ? Math.min(999, Math.floor(q)) : null;
+        })();
+        const latestMsgQty = extractQtyFromText(latestRawText);
+        const historyMsgQty = (() => {
+          const recentCustomerMsgs = publicMessages
+            .filter((m) => m.senderType === 'customer')
+            .slice(-8)
+            .reverse();
+          for (const m of recentCustomerMsgs) {
+            const q = extractQtyFromText(m.content || '');
+            if (q !== null) return q;
+          }
+          return null;
+        })();
+
+        const parsedQty = aiLinkQty ?? aiOrderQty ?? latestMsgQty ?? historyMsgQty ?? 1;
+        const allowedOnlineMethods: EcommercePaymentMethod[] = [
+          'bKash',
+          'Nagad',
+          'Rocket',
+          'Card',
+          'Bank',
+          'Other',
+        ];
+        const linkMethod = allowedOnlineMethods.includes(
+          paymentLinkIntent?.paymentMethod as EcommercePaymentMethod
+        )
+          ? (paymentLinkIntent!.paymentMethod as EcommercePaymentMethod)
+          : allowedOnlineMethods.includes(orderIntent?.paymentMethod as EcommercePaymentMethod)
+          ? (orderIntent!.paymentMethod as EcommercePaymentMethod)
+          : 'bKash';
+
         const linkRes = await createDynamicPaymentLink({
           workspaceId,
-          items: [{ productId: primaryMatch.id, quantity: parsedQty }],
+          items: [
+            {
+              productId: primaryMatch.id,
+              quantity: parsedQty,
+              variant: (paymentLinkIntent?.variant || orderIntent?.items?.[0]?.variant || '').trim(),
+            },
+          ],
           conversationId: conversation.id,
           contactId,
           channel: conversation.channel,
           source: 'ai',
           customerName:
+            (isRealValue(orderIntent?.customerName) ? orderIntent!.customerName! : '') ||
             (isRealValue(finalName) ? finalName : '') ||
             (isRealValue(existingProfile?.collectedName) ? existingProfile!.collectedName : ''),
           customerPhone:
+            (isRealValue(orderIntent?.customerPhone) ? orderIntent!.customerPhone! : '') ||
             (isRealValue(finalPhone) ? finalPhone : '') ||
             (isRealValue(existingProfile?.collectedPhone) ? existingProfile!.collectedPhone : ''),
           customerEmail:
-            finalEmail || existingProfile?.collectedEmail || '',
-          paymentMethod: 'bKash',
+            orderIntent?.customerEmail || finalEmail || existingProfile?.collectedEmail || '',
+          deliveryAddress: orderIntent?.deliveryAddress || '',
+          city: orderIntent?.city || '',
+          paymentMethod: linkMethod,
         });
         if (linkRes.ok) {
           dynamicPaymentLinkSent = true;

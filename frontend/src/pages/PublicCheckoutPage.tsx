@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   Landmark,
   Loader2,
   Lock,
   ShieldCheck,
   Smartphone,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
@@ -118,6 +121,8 @@ export function PublicCheckoutPage({ token, sslStatus }: PublicCheckoutPageProps
   const [paymentReference, setPaymentReference] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [successModalOpen, setSuccessModalOpen] = useState(false);
+  const [copiedOrderId, setCopiedOrderId] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -149,6 +154,9 @@ export function PublicCheckoutPage({ token, sslStatus }: PublicCheckoutPageProps
         } else if (data.sslConfigured) {
           setMethod('Card');
         }
+        if (data.link.status === 'paid' && sslStatus === 'success') {
+          setSuccessModalOpen(true);
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -170,7 +178,7 @@ export function PublicCheckoutPage({ token, sslStatus }: PublicCheckoutPageProps
       : payload.deliveryChargeOutside;
   }, [payload, city, deliveryAddress]);
 
-  const effectiveTotal = (payload?.link.subtotal ?? 0) + effectiveDelivery;
+  const effectiveTotal = Number(((payload?.link.subtotal ?? 0) + effectiveDelivery).toFixed(2));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -233,6 +241,7 @@ export function PublicCheckoutPage({ token, sslStatus }: PublicCheckoutPageProps
       }
       setCompletedOrder(data.order as CompletedOrder);
       setPayload((prev) => (prev ? { ...prev, link: data.link || prev.link } : prev));
+      setSuccessModalOpen(true);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Payment failed. Please try again.');
     } finally {
@@ -341,10 +350,116 @@ export function PublicCheckoutPage({ token, sslStatus }: PublicCheckoutPageProps
             </div>
           </div>
 
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setSuccessModalOpen(true)}
+            >
+              View Success Summary
+            </Button>
+          </div>
+
           <p className="text-center text-xs text-slate-500">
             A confirmation receipt has also been sent back to your inbox conversation.
           </p>
         </div>
+
+        {successModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payment-success-modal-title"
+          >
+            <div className="relative w-full max-w-md rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-5">
+              <button
+                type="button"
+                onClick={() => setSuccessModalOpen(false)}
+                aria-label="Close success modal"
+                className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+
+              <div className="text-center space-y-2 pt-1">
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 ring-8 ring-emerald-50 dark:ring-emerald-950/30">
+                  <CheckCircle2 className="h-9 w-9" />
+                </div>
+                <h2
+                  id="payment-success-modal-title"
+                  className="text-xl font-bold text-slate-900 dark:text-slate-100"
+                >
+                  Payment Successful!
+                </h2>
+                <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
+                  পেমেন্ট সফল হয়েছে — আপনার অর্ডার নিশ্চিত করা হয়েছে।
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Recorded automatically in {payload.storeName}&apos;s Order List and Payment History.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 space-y-2.5 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Order ID</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {orderNum}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(orderNum).catch(() => {});
+                        setCopiedOrderId(true);
+                        setTimeout(() => setCopiedOrderId(false), 1800);
+                      }}
+                      className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                      aria-label="Copy Order ID"
+                    >
+                      {copiedOrderId ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Payment ID</span>
+                  <span className="font-mono text-xs text-slate-800 dark:text-slate-200">{payId}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Method</span>
+                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                    {paidMethod} · Paid
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Quantity</span>
+                  <span className="font-mono text-slate-800 dark:text-slate-200">
+                    {(completedOrder?.items || payload.link.items).reduce((s, i) => s + i.quantity, 0)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">Total Paid</span>
+                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                    {paidAmount} {currency}
+                  </span>
+                </div>
+              </div>
+
+              <Button
+                type="button"
+                className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 text-white"
+                onClick={() => setSuccessModalOpen(false)}
+              >
+                Done &amp; View Full Receipt
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

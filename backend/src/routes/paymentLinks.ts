@@ -280,7 +280,7 @@ export function createPaymentLinksRouter(io: SocketIOServer) {
     async (req, res) => {
       const outcome = String(req.query.outcome || '').toLowerCase();
       const rawToken = typeof req.query.t === 'string' ? req.query.t.trim() : '';
-      const baseUrl = resolvePublicBaseUrl(req);
+      let baseUrl = resolvePublicBaseUrl(req);
       const body = (req.body || {}) as Record<string, any>;
       const tranId = String(body.tran_id || '').trim();
       const valId = String(body.val_id || '').trim();
@@ -295,17 +295,21 @@ export function createPaymentLinksRouter(io: SocketIOServer) {
         return res.redirect(303, target);
       };
 
+      const link = rawToken
+        ? await dataStore.findEcommercePaymentLinkByTokenHash(sha256Hex(rawToken))
+        : tranId
+        ? await dataStore.findEcommercePaymentLinkByTranId(tranId)
+        : null;
+
+      if (link) {
+        const smtpCfg = await dataStore.getSmtpConfig(link.workspaceId).catch(() => null);
+        baseUrl = resolvePublicBaseUrl(req, smtpCfg?.appPublicUrl);
+      }
+
       if (outcome === 'fail') return redirectWithStatus('failed');
       if (outcome === 'cancel') return redirectWithStatus('cancelled');
 
-      if (!tranId || !valId) {
-        return redirectWithStatus('failed');
-      }
-
-      const link = rawToken
-        ? await dataStore.findEcommercePaymentLinkByTokenHash(sha256Hex(rawToken))
-        : await dataStore.findEcommercePaymentLinkByTranId(tranId);
-      if (!link || link.tranId !== tranId) {
+      if (!tranId || !valId || !link || link.tranId !== tranId) {
         return redirectWithStatus('failed');
       }
       if (link.status === 'paid') {
@@ -321,7 +325,9 @@ export function createPaymentLinksRouter(io: SocketIOServer) {
       }
 
       const cfg = await dataStore.getEcommerceConfig(link.workspaceId);
-      const expectedTotal = link.subtotal + computeDeliveryCharge(cfg, link.city, link.deliveryAddress);
+      const expectedTotal = Number(
+        (link.subtotal + computeDeliveryCharge(cfg, link.city, link.deliveryAddress)).toFixed(2)
+      );
       if (Math.abs(verified.amount - expectedTotal) > 0.5) {
         return redirectWithStatus('amount_mismatch');
       }

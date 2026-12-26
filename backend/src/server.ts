@@ -46,6 +46,11 @@ async function startServer() {
 
   app.use(
     cors((req, callback) => {
+      const cleanPath = (req.originalUrl || req.path || '').split('?')[0];
+      if (cleanPath === '/api/v1/payments/checkout/ssl/callback') {
+        // Payment gateway form-POST callback is verified server-side via val_id & tran_id; do not grant credentials/CORS access.
+        return callback(null, { origin: false });
+      }
       const origin = req.header('origin');
       const host = req.header('x-forwarded-host') || req.header('host');
       if (isAllowedOrigin(origin, host)) {

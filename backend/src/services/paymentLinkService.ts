@@ -238,16 +238,16 @@ export async function createDynamicPaymentLink(params: {
       sku: product.sku || '',
       imageUrl: product.imageUrl || '',
       quantity: qty,
-      unitPrice,
+      unitPrice: Number(Number(unitPrice).toFixed(2)),
       variant: (reqItem.variant || '').trim(),
-      lineTotal: unitPrice * qty,
+      lineTotal: Number((unitPrice * qty).toFixed(2)),
     });
     stockCheck.set(product.id, avail - qty);
   }
 
-  const subtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotal, 0);
-  const deliveryCharge = computeDeliveryCharge(cfg, params.city, params.deliveryAddress);
-  const total = subtotal + deliveryCharge;
+  const subtotal = Number(resolvedItems.reduce((sum, i) => sum + i.lineTotal, 0).toFixed(2));
+  const deliveryCharge = Number(computeDeliveryCharge(cfg, params.city, params.deliveryAddress).toFixed(2));
+  const total = Number((subtotal + deliveryCharge).toFixed(2));
 
   const now = new Date();
   const nowIso = now.toISOString();
@@ -523,13 +523,20 @@ export async function initiateSslCommerzSession(params: {
   }
 
   const deliveryCharge = computeDeliveryCharge(cfg, params.city, params.deliveryAddress);
-  const authoritativeTotal = params.link.subtotal + deliveryCharge;
+  const authoritativeTotal = Number((params.link.subtotal + deliveryCharge).toFixed(2));
   const callbackBase = `${params.baseUrl.replace(/\/+$/, '')}/api/v1/payments/checkout/ssl/callback`;
+  const postcodeMatch = `${params.deliveryAddress || ''} ${params.city || ''}`.match(/\b(\d{4,6})\b/);
+  const postcode = postcodeMatch ? postcodeMatch[1] : '1000';
+  const safeCity = (params.city || 'Dhaka').trim().slice(0, 50) || 'Dhaka';
+  const totalItems = Math.max(
+    1,
+    params.link.items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0)
+  );
 
   const body = new URLSearchParams({
     store_id: ssl.entry.apiKey.trim(),
     store_passwd: ssl.entry.apiSecret.trim(),
-    total_amount: String(authoritativeTotal),
+    total_amount: authoritativeTotal.toFixed(2),
     currency: params.link.currency || 'BDT',
     tran_id: params.link.tranId,
     success_url: `${callbackBase}?outcome=success&t=${encodeURIComponent(params.rawToken)}`,
@@ -537,18 +544,23 @@ export async function initiateSslCommerzSession(params: {
     cancel_url: `${callbackBase}?outcome=cancel&t=${encodeURIComponent(params.rawToken)}`,
     ipn_url: `${callbackBase}?outcome=ipn`,
     shipping_method: 'Courier',
+    num_of_item: String(totalItems),
     product_name: params.link.items.map((i) => i.productName).join(', ').slice(0, 200) || 'Order',
     product_category: 'Ecommerce',
     product_profile: 'general',
     cus_name: params.customerName.trim().slice(0, 50),
     cus_email: (params.customerEmail || 'customer@example.com').trim().slice(0, 50),
     cus_add1: params.deliveryAddress.trim().slice(0, 50),
-    cus_city: (params.city || 'Dhaka').trim().slice(0, 50),
+    cus_city: safeCity,
+    cus_state: safeCity,
+    cus_postcode: postcode,
     cus_country: 'Bangladesh',
     cus_phone: params.customerPhone.trim().slice(0, 30),
     ship_name: params.customerName.trim().slice(0, 50),
     ship_add1: params.deliveryAddress.trim().slice(0, 50),
-    ship_city: (params.city || 'Dhaka').trim().slice(0, 50),
+    ship_city: safeCity,
+    ship_state: safeCity,
+    ship_postcode: postcode,
     ship_country: 'Bangladesh',
   });
 
