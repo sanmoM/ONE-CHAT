@@ -29,7 +29,7 @@ const RolePermissionSchema = new Schema(
     permissions: { type: [String], default: [] },
     updatedAt: { type: String, default: '' },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 RolePermissionSchema.index({ workspaceId: 1, role: 1 }, { unique: true });
 
@@ -285,7 +285,7 @@ const AiKnowledgeSchema = new Schema(
     content: { type: String, required: true },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 
 const AiBrainEntrySchema = new Schema(
@@ -306,7 +306,7 @@ const AiBrainEntrySchema = new Schema(
     active: { type: Boolean, default: true },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 
 const AiUserProfileSchema = new Schema(
@@ -324,7 +324,7 @@ const AiUserProfileSchema = new Schema(
     createdAt: { type: String, required: true },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 AiUserProfileSchema.index({ workspaceId: 1, contactId: 1 }, { unique: true });
 
@@ -421,7 +421,7 @@ const ApiKeySchema = new Schema(
     createdAt: { type: String, required: true },
     lastUsedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 
 const WebhookConfigSchema = new Schema(
@@ -451,7 +451,7 @@ const SmtpConfigSchema = new Schema(
     lastTestError: { type: String, default: '' },
     updatedAt: { type: String, default: '' },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 
 const WidgetConfigSchema = new Schema(
@@ -659,7 +659,7 @@ const EcommerceConfigSchema = new Schema(
     lastSyncStatus: { type: String, default: '' },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 
 const EcommerceProductSchema = new Schema(
@@ -685,7 +685,7 @@ const EcommerceProductSchema = new Schema(
     externalId: { type: String, default: '' },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 EcommerceProductSchema.index({ workspaceId: 1, externalId: 1 });
 
@@ -743,7 +743,7 @@ const EcommerceOrderSchema = new Schema(
     createdAt: { type: String, required: true },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 
 const EcommercePaymentRecordSchema = new Schema(
@@ -773,7 +773,7 @@ const EcommercePaymentRecordSchema = new Schema(
     createdAt: { type: String, required: true },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 EcommercePaymentRecordSchema.index({ workspaceId: 1, paymentId: 1 });
 
@@ -853,7 +853,7 @@ const EcommercePaymentLinkSchema = new Schema(
     createdAt: { type: String, required: true },
     updatedAt: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: false }
 );
 
 export const EcommercePaymentLinkModel =

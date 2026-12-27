@@ -22,11 +22,11 @@ declare global {
 }
 
 export function getAllowedOrigins(): string[] {
-  const configured = (process.env.CORS_ORIGIN || '')
+  const raw = [process.env.CORS_ORIGIN || '', process.env.ALLOWED_ORIGINS || ''].join(',');
+  return raw
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  return configured;
 }
 
 export function isAllowedOrigin(origin: string | undefined, hostHeader?: string): boolean {
@@ -41,12 +41,14 @@ export function isAllowedOrigin(origin: string | undefined, hostHeader?: string)
     if (allowed.some((entry) => entry === origin || entry === parsed.origin)) {
       return true;
     }
-    const appUrl = process.env.APP_URL?.trim();
-    if (appUrl && appUrl !== 'MY_APP_URL') {
-      try {
-        if (parsed.host === new URL(appUrl).host) return true;
-      } catch {
-        // Ignore invalid APP_URL
+    for (const candidate of [process.env.APP_URL, process.env.APP_PUBLIC_URL]) {
+      const val = candidate?.trim();
+      if (val && val !== 'MY_APP_URL') {
+        try {
+          if (parsed.host === new URL(val).host) return true;
+        } catch {
+          // Ignore invalid URL
+        }
       }
     }
     if (
