@@ -1,5 +1,6 @@
 import axios, { AxiosError } from 'axios';
 import { useAppStore } from '@/store/useAppStore';
+import { env } from '@/lib/env';
 import {
   ActiveSession,
   Agent,
@@ -50,7 +51,7 @@ import {
   Workspace,
 } from '@/types';
 
-export const SERVER_ORIGIN = import.meta.env.VITE_SERVER_ORIGIN || '';
+export const SERVER_ORIGIN = env.SERVER_ORIGIN;
 
 export class ApiError extends Error {
   status: number;
@@ -65,8 +66,8 @@ export class ApiError extends Error {
 }
 
 export const httpClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
-  timeout: 12000,
+  baseURL: env.API_BASE_URL,
+  timeout: env.REQUEST_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
@@ -75,7 +76,7 @@ export const httpClient = axios.create({
 
 const serverClient = axios.create({
   baseURL: SERVER_ORIGIN || undefined,
-  timeout: 12000,
+  timeout: env.REQUEST_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',

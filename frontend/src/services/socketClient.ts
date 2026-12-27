@@ -1,6 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { QueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/hooks/useQueries';
+import { env } from '@/lib/env';
 import { triggerIncomingMessagePush } from '@/services/notifications';
 
 export type SocketStatus = 'connecting' | 'connected' | 'disconnected';
@@ -30,15 +31,12 @@ export interface ClientToServerEvents {
   'conversation:typing': (payload: { conversationId: string; isTyping: boolean }) => void;
 }
 
-const SOCKET_URL =
-  import.meta.env.VITE_WS_URL ||
-  import.meta.env.VITE_SERVER_ORIGIN ||
-  '';
+const SOCKET_URL = env.WS_URL;
 
 let socketInstance: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
 
 export function isSocketLiveMode(): boolean {
-  return typeof window !== 'undefined';
+  return typeof window !== 'undefined' && env.ENABLE_SOCKET;
 }
 
 export function getSocketClient(): Socket<ServerToClientEvents, ClientToServerEvents> | null {
@@ -51,8 +49,8 @@ export function getSocketClient(): Socket<ServerToClientEvents, ClientToServerEv
       autoConnect: false,
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 20,
-      reconnectionDelay: 1200,
+      reconnectionAttempts: env.SOCKET_RECONNECT_ATTEMPTS,
+      reconnectionDelay: env.SOCKET_RECONNECT_DELAY_MS,
     });
   }
   return socketInstance;

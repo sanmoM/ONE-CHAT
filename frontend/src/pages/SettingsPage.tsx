@@ -26,6 +26,7 @@ import { ActiveSession, ApiKeyRecord, AuditLogEntry } from '@/types';
 import { SmtpSettingsPanel } from '@/components/settings/SmtpSettingsPanel';
 import { TwoFactorPanel } from '@/components/settings/TwoFactorPanel';
 import { UsersRolesPanel } from '@/components/settings/UsersRolesPanel';
+import { env } from '@/lib/env';
 import { hasClientPermission } from '@/lib/rbac';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -575,10 +576,11 @@ export function SettingsPage() {
                     </div>
                     <p className="text-xs text-slate-500 font-mono">
                       Workspace: {activeWorkspaceId || 'None'} · Base URL:{' '}
-                      {import.meta.env.VITE_API_BASE_URL ||
-                        (typeof window !== 'undefined'
-                          ? `${window.location.origin}/api/v1`
-                          : '/api/v1')}{' '}
+                      {env.API_BASE_URL.startsWith('http')
+                        ? env.API_BASE_URL
+                        : typeof window !== 'undefined'
+                        ? `${window.location.origin}${env.API_BASE_URL}`
+                        : env.API_BASE_URL}{' '}
                       · Socket.IO: {isSocketLiveMode() ? 'Live WS' : 'Standby'}
                     </p>
                   </div>

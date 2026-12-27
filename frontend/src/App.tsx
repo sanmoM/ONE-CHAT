@@ -7,6 +7,8 @@ import { authApi } from '@/services/apiClient';
 import { connectWorkspaceSocket, disconnectWorkspaceSocket } from '@/services/socketClient';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuthScreen } from '@/components/auth/AuthScreen';
+import { DatabaseConnectionGate } from '@/components/system/DatabaseConnectionGate';
+import { ErrorBoundary } from '@/components/system/ErrorBoundary';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toaster';
 import { DashboardPage } from '@/pages/DashboardPage';
@@ -42,7 +44,6 @@ function MainRouter() {
     setActiveSection,
     setCurrentUserAccess,
     signOut,
-    theme,
     setCommandPaletteOpen,
     setAuthMode,
   } = useAppStore();
@@ -73,10 +74,6 @@ function MainRouter() {
       window.history.replaceState({}, '', cleanUrl);
     }
   }, [setAuthMode]);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
 
   useEffect(() => {
     if (!isAuthenticated || resetToken) {
@@ -205,9 +202,19 @@ function MainRouter() {
 }
 
 export default function App() {
+  const theme = useAppStore((state) => state.theme);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
   return (
-    <QueryClientProvider client={queryClient}>
-      <MainRouter />
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <DatabaseConnectionGate>
+          <MainRouter />
+        </DatabaseConnectionGate>
+      </QueryClientProvider>
+    </ErrorBoundary>
   );
 }
