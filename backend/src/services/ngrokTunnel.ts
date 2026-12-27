@@ -1,4 +1,8 @@
-import * as ngrok from '@ngrok/ngrok';
+import type { Listener } from '@ngrok/ngrok';
+
+async function loadNgrok() {
+  return import('@ngrok/ngrok');
+}
 
 export interface NgrokTunnelStatus {
   active: boolean;
@@ -16,7 +20,7 @@ export interface StartNgrokOptions {
   domain?: string;
 }
 
-let activeListener: ngrok.Listener | null = null;
+let activeListener: Listener | null = null;
 let publicUrl: string | null = null;
 let activeDomain: string | null = null;
 let startedAt: string | null = null;
@@ -70,10 +74,13 @@ export async function stopNgrokTunnel(options?: { preserveError?: boolean }): Pr
     }
   }
 
-  try {
-    await ngrok.disconnect();
-  } catch {
-    // Ignore if no active sessions remain
+  if (!process.env.VERCEL) {
+    try {
+      const ngrok = await loadNgrok();
+      await ngrok.disconnect();
+    } catch {
+      // Ignore if no active sessions remain or native addon unavailable
+    }
   }
 
   return getNgrokStatus();
@@ -103,9 +110,17 @@ export async function startNgrokTunnel(options: StartNgrokOptions): Promise<Ngro
       throw err;
     }
 
+    if (process.env.VERCEL) {
+      lastError = 'ngrok tunnels are not supported in serverless environments.';
+      const err = new Error(lastError) as Error & { statusCode?: number };
+      err.statusCode = 400;
+      throw err;
+    }
+
     await stopNgrokTunnel({ preserveError: true });
 
     try {
+      const ngrok = await loadNgrok();
       const listener = await ngrok.forward({
         addr: options.port,
         authtoken: resolvedToken,
@@ -150,7 +165,7 @@ export async function startNgrokTunnel(options: StartNgrokOptions): Promise<Ngro
 }
 
 export async function initNgrokFromEnv(port: number): Promise<void> {
-  if (!isEnvAutostartEnabled()) {
+  if (process.env.VERCEL || !isEnvAutostartEnabled()) {
     return;
   }
 

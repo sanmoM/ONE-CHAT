@@ -961,17 +961,19 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
   };
 
   // Background Graph API sync loop so inbound Facebook customer messages appear live in Inbox
-  setInterval(() => {
-    void (async () => {
-      const knownIds = await dataStore.listMessengerWorkspaceIds().catch(() => []);
-      const targets = new Set<string>([...activeMessengerWorkspaces, ...knownIds]);
-      for (const wsId of targets) {
-        const cfg = await dataStore.getMessengerConfig(wsId).catch(() => null);
-        if (!cfg || cfg.disconnected || !getActivePageToken(cfg)) continue;
-        await runDedupedSync(wsId, { manual: false, minIntervalMs: 5500 }).catch(() => {});
-      }
-    })();
-  }, 6000).unref();
+  if (!process.env.VERCEL) {
+    setInterval(() => {
+      void (async () => {
+        const knownIds = await dataStore.listMessengerWorkspaceIds().catch(() => []);
+        const targets = new Set<string>([...activeMessengerWorkspaces, ...knownIds]);
+        for (const wsId of targets) {
+          const cfg = await dataStore.getMessengerConfig(wsId).catch(() => null);
+          if (!cfg || cfg.disconnected || !getActivePageToken(cfg)) continue;
+          await runDedupedSync(wsId, { manual: false, minIntervalMs: 5500 }).catch(() => {});
+        }
+      })();
+    }, 6000).unref();
+  }
 
   // Authenticated Messenger management endpoints
   app.get('/api/messenger/state', requireAuth, async (req, res) => {

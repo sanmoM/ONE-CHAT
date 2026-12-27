@@ -53,13 +53,9 @@ if (fs.existsSync(rootEnvPath)) {
 const PORT = Number(process.env.PORT) || 4000;
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const IS_PROD = NODE_ENV === 'production';
+const IS_VERCEL = Boolean(process.env.VERCEL);
 
-async function startServer() {
-  const connected = await connectMongoDB();
-  if (isMongoRequired() && !connected) {
-    throw new Error('MongoDB connection failed while REQUIRE_MONGODB=true');
-  }
-
+export function createBackendApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -197,7 +193,33 @@ async function startServer() {
     };
   };
 
-  // API health & readiness checks (for local monitoring, Docker, Render, Railway, Cloud Run, UptimeRobot)
+  // Ensure MongoDB connection is established on serverless cold starts (e.g. Vercel)
+  app.use(async (req, res, next) => {
+    if (isMongoConnected() || (!IS_VERCEL && !isMongoConfigured())) {
+      return next();
+    }
+    const cleanPath = (req.originalUrl || req.path || '').split('?')[0];
+    if (
+      cleanPath === '/health' ||
+      cleanPath === '/api/health' ||
+      cleanPath === '/api/v1/health' ||
+      cleanPath === '/api/health/ready'
+    ) {
+      await connectMongoDB().catch(() => false);
+      return next();
+    }
+    const ok = await connectMongoDB().catch(() => false);
+    if (isMongoRequired() && !ok) {
+      return res.status(503).json({
+        ok: false,
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'Database connection unavailable. Verify MONGODB_URI and network access.',
+      });
+    }
+    return next();
+  });
+
+  // API health & readiness checks (for local monitoring, Docker, Render, Railway, Cloud Run, Vercel)
   app.get('/health', (req, res) => res.json(buildHealthPayload(req)));
   app.get('/api/health', (req, res) => res.json(buildHealthPayload(req)));
   app.get('/api/v1/health', (req, res) => res.json(buildHealthPayload(req)));
@@ -272,6 +294,17 @@ async function startServer() {
     }
   );
 
+  return { app, httpServer, io };
+}
+
+const { app, httpServer, io } = createBackendApp();
+
+async function startServer() {
+  const connected = await connectMongoDB();
+  if (isMongoRequired() && !connected) {
+    throw new Error('MongoDB connection failed while REQUIRE_MONGODB=true');
+  }
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(
       `RelayDesk backend listening on http://0.0.0.0:${PORT} (${NODE_ENV}) | Health: /api/health`
@@ -302,7 +335,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start backend server:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL && require.main === module) {
+  startServer().catch((err) => {
+    console.error('Failed to start backend server:', err);
+    process.exit(1);
+  });
+}
+
+export default app;

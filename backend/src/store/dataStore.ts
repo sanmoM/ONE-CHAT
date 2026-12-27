@@ -674,7 +674,7 @@ export const dataStore = {
     >
   ): Promise<StoredUser | null> {
     if (isMongoConnected()) {
-      const doc = await UserModel.findOneAndUpdate({ id }, { $set: patch }, { new: true }).lean<
+      const doc = await UserModel.findOneAndUpdate({ id }, { $set: patch }, { returnDocument: 'after' }).lean<
         Record<string, any>
       >();
       return doc ? (stripMongoMeta(doc) as StoredUser) : null;
@@ -752,7 +752,7 @@ export const dataStore = {
       await RolePermissionModel.findOneAndUpdate(
         { workspaceId, role },
         { $set: { workspaceId, role, permissions: cleanPerms, updatedAt: new Date().toISOString() } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
     } else {
       mem.rolePermissions.set(`${workspaceId}:${role}`, [...cleanPerms]);
@@ -1134,7 +1134,7 @@ export const dataStore = {
       const doc = await ChannelModel.findOneAndUpdate(
         { id, workspaceId },
         { $set: nextPatch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc) as ChannelAccount & {
@@ -1180,7 +1180,7 @@ export const dataStore = {
             lastWebhookTestAt: nowStamp,
           },
         },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...ch } = stripMongoMeta(doc!) as ChannelAccount & {
         workspaceId: string;
@@ -1273,7 +1273,7 @@ export const dataStore = {
                 lastWebhookTestAt: nowStamp,
               },
             },
-            { new: true }
+            { returnDocument: 'after' }
           ).lean<Record<string, any>>();
           if (doc) {
             const { workspaceId: _w, ...ch } = stripMongoMeta(doc) as ChannelAccount & {
@@ -1482,7 +1482,7 @@ export const dataStore = {
       const doc = await ConversationModel.findOneAndUpdate(
         { id: conversationId, workspaceId },
         { $set: { ...patch, unreadCount: 0 } },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(doc) as any;
@@ -1587,7 +1587,7 @@ export const dataStore = {
       const doc = await ContactModel.findOneAndUpdate(
         { id: contactId, workspaceId },
         { $set: safePatch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(doc) as any;
@@ -1623,7 +1623,7 @@ export const dataStore = {
       const doc = await ContactModel.findOneAndUpdate(
         { id: contactId, workspaceId },
         { $push: { notes: { $each: [note], $position: 0 } } },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(doc) as any;
@@ -1715,7 +1715,7 @@ export const dataStore = {
       const doc = await AgentModel.findOneAndUpdate(
         { id: agentId, workspaceId },
         { $set: patch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc) as any;
@@ -1771,7 +1771,7 @@ export const dataStore = {
       const doc = await TeamModel.findOneAndUpdate(
         { id: team.id, workspaceId },
         { $set: { ...team, workspaceId } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
@@ -1829,7 +1829,7 @@ export const dataStore = {
       const doc = await AiSettingsModel.findOneAndUpdate(
         { workspaceId },
         { $set: { ...settings, workspaceId } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
@@ -1952,7 +1952,7 @@ export const dataStore = {
       const doc = await AiBrainEntryModel.findOneAndUpdate(
         { id, workspaceId },
         { $set: nextPatch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc) as any;
@@ -2092,7 +2092,7 @@ export const dataStore = {
       const doc = await AiUserProfileModel.findOneAndUpdate(
         { workspaceId, contactId },
         { $set: record },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
@@ -2197,7 +2197,7 @@ export const dataStore = {
       const doc = await WorkflowModel.findOneAndUpdate(
         { id: workflow.id, workspaceId },
         { $set: { ...workflow, workspaceId } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
@@ -2685,7 +2685,7 @@ export const dataStore = {
       const doc = await SubscriptionModel.findOneAndUpdate(
         { workspaceId },
         { $set: normalizedPatch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (patch.planId && nextPlanDef) {
         await Promise.all([
@@ -2817,7 +2817,7 @@ export const dataStore = {
       const doc = await WebhookConfigModel.findOneAndUpdate(
         { workspaceId },
         { $set: { ...config, workspaceId } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
@@ -2984,7 +2984,7 @@ export const dataStore = {
       await SmtpConfigModel.findOneAndUpdate(
         { workspaceId },
         { $set: { ...storedRecord, workspaceId } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
     } else {
       mem.smtpConfigs.set(workspaceId, structuredClone(storedRecord));
@@ -3051,7 +3051,7 @@ export const dataStore = {
       const doc = await WidgetConfigModel.findOneAndUpdate(
         { workspaceId },
         { $set: { ...config, workspaceId } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
@@ -3142,7 +3142,7 @@ export const dataStore = {
       const doc = await MessengerConfigModel.findOneAndUpdate(
         { workspaceId },
         { $set: patch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       return stripMongoMeta(doc!) as StoredMessengerConfig;
     }
@@ -3720,7 +3720,7 @@ export const dataStore = {
       const doc = await TelegramConfigModel.findOneAndUpdate(
         { workspaceId },
         { $set: patch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       return stripMongoMeta(doc!) as StoredTelegramConfig;
     }
@@ -4315,7 +4315,7 @@ export const dataStore = {
       await EcommerceConfigModel.findOneAndUpdate(
         { workspaceId },
         { $set: { workspaceId, ...stored } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
       return next;
     }
@@ -4516,7 +4516,7 @@ export const dataStore = {
       const doc = await EcommerceProductModel.findOneAndUpdate(
         { workspaceId, id },
         { $set: updateDoc },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
@@ -4858,7 +4858,7 @@ export const dataStore = {
       const doc = await EcommerceOrderModel.findOneAndUpdate(
         { workspaceId, id: orderId },
         { $set: { status, cancellationRequestedAt: '', updatedAt: nowIso } },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
@@ -4926,7 +4926,7 @@ export const dataStore = {
       const doc = await EcommerceOrderModel.findOneAndUpdate(
         { workspaceId, id: orderId },
         { $set: orderPatch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
@@ -4979,7 +4979,7 @@ export const dataStore = {
             updatedAt: nowIso,
           },
         },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (existingPay) {
         const { workspaceId: _w, ...rest } = stripMongoMeta(existingPay)!;
@@ -5036,7 +5036,7 @@ export const dataStore = {
       const doc = await EcommerceOrderModel.findOneAndUpdate(
         { workspaceId, id: orderId, status: { $ne: 'Cancelled' } },
         { $set: { cancellationRequestedAt: value, updatedAt: nowIso } },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       if (!doc) return null;
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc)!;
@@ -5254,7 +5254,7 @@ export const dataStore = {
       const doc = await EcommercePaymentLinkModel.findOneAndUpdate(
         { id },
         { $set: nextPatch },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       return doc ? (stripMongoMeta(doc) as EcommercePaymentLink) : null;
     }
@@ -5274,7 +5274,7 @@ export const dataStore = {
       const doc = await EcommercePaymentLinkModel.findOneAndUpdate(
         { id, status: 'pending' },
         { $set: updateFields },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean<Record<string, any>>();
       return doc ? (stripMongoMeta(doc) as EcommercePaymentLink) : null;
     }

@@ -879,19 +879,21 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
   };
 
   // Background Telegram Bot API polling loop so messages sent to @onechatmbot appear live
-  setInterval(() => {
-    void (async () => {
-      const knownIds = await dataStore.listTelegramWorkspaceIds().catch(() => []);
-      const targets = new Set<string>([...activeTelegramWorkspaces, ...knownIds]);
-      for (const wsId of targets) {
-        const cfg = await dataStore.getTelegramConfig(wsId).catch(() => null);
-        if (!cfg || cfg.disconnected || cfg.mode !== 'polling' || !getActiveBotToken(cfg)) {
-          continue;
+  if (!process.env.VERCEL) {
+    setInterval(() => {
+      void (async () => {
+        const knownIds = await dataStore.listTelegramWorkspaceIds().catch(() => []);
+        const targets = new Set<string>([...activeTelegramWorkspaces, ...knownIds]);
+        for (const wsId of targets) {
+          const cfg = await dataStore.getTelegramConfig(wsId).catch(() => null);
+          if (!cfg || cfg.disconnected || cfg.mode !== 'polling' || !getActiveBotToken(cfg)) {
+            continue;
+          }
+          await runDedupedSync(wsId, { manual: false, minIntervalMs: 3500 }).catch(() => {});
         }
-        await runDedupedSync(wsId, { manual: false, minIntervalMs: 3500 }).catch(() => {});
-      }
-    })();
-  }, 4000).unref();
+      })();
+    }, 4000).unref();
+  }
 
   // Authenticated Telegram management routes
   app.get('/api/telegram/state', requireAuth, async (req, res) => {
