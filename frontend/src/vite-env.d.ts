@@ -16,6 +16,8 @@ interface ImportMetaEnv {
   readonly VITE_REQUIRE_DB_CONNECTION?: string;
   readonly VITE_DB_CHECK_INTERVAL_MS?: string;
   readonly VITE_DB_HEARTBEAT_INTERVAL_MS?: string;
+  readonly VITE_REQUIRE_ORIGIN_VERIFICATION?: string;
+  readonly VITE_TRUSTED_BACKEND_ORIGINS?: string;
   readonly VITE_ENABLE_DEBUG_LOGS?: string;
 }
 

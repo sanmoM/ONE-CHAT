@@ -1,6 +1,11 @@
 import axios, { AxiosError } from 'axios';
 import { useAppStore } from '@/store/useAppStore';
-import { env } from '@/lib/env';
+import {
+  env,
+  getCurrentFrontendOrigin,
+  isTrustedBackendUrl,
+  verifyBackendOriginHeaders,
+} from '@/lib/env';
 import {
   ActiveSession,
   Agent,
@@ -65,6 +70,31 @@ export class ApiError extends Error {
   }
 }
 
+function getHeaderValue(headers: unknown, name: string): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  const maybeGet = (headers as { get?: (key: string) => unknown }).get;
+  if (typeof maybeGet === 'function') {
+    const val = maybeGet.call(headers, name);
+    return typeof val === 'string' ? val : val != null ? String(val) : null;
+  }
+  const record = headers as Record<string, unknown>;
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(record)) {
+    if (k.toLowerCase() === target) {
+      return typeof v === 'string' ? v : v != null ? String(v) : null;
+    }
+  }
+  return null;
+}
+
+function resolveRequestTargetUrl(baseURL?: string, url?: string): string {
+  if (url && /^https?:\/\//i.test(url)) return url;
+  const base = (baseURL || '').replace(/\/+$/, '');
+  const path = (url || '').replace(/^\/+/, '');
+  if (!base) return url || '/';
+  return path ? `${base}/${path}` : base;
+}
+
 export const httpClient = axios.create({
   baseURL: env.API_BASE_URL,
   timeout: env.REQUEST_TIMEOUT_MS,
@@ -83,7 +113,21 @@ const serverClient = axios.create({
   },
 });
 
-httpClient.interceptors.request.use((config) => {
+const attachRequestSecurity = (config: import('axios').InternalAxiosRequestConfig) => {
+  const targetUrl = resolveRequestTargetUrl(config.baseURL, config.url);
+  if (!isTrustedBackendUrl(targetUrl)) {
+    return Promise.reject(
+      new ApiError(
+        'Untrusted backend API URL blocked by frontend security cross-check.',
+        403,
+        'UNTRUSTED_BACKEND_URL'
+      )
+    );
+  }
+  const frontendOrigin = getCurrentFrontendOrigin();
+  if (frontendOrigin) {
+    config.headers['X-Frontend-Origin'] = frontendOrigin;
+  }
   const { authToken, activeWorkspaceId } = useAppStore.getState();
   if (authToken) {
     config.headers.Authorization = `Bearer ${authToken}`;
@@ -92,22 +136,41 @@ httpClient.interceptors.request.use((config) => {
     config.headers['X-Workspace-Id'] = activeWorkspaceId;
   }
   return config;
-});
+};
 
-serverClient.interceptors.request.use((config) => {
-  const { authToken, activeWorkspaceId } = useAppStore.getState();
-  if (authToken) {
-    config.headers.Authorization = `Bearer ${authToken}`;
+const verifyResponseOrigin = (response: import('axios').AxiosResponse) => {
+  const responseUrl =
+    (response.request && typeof response.request === 'object' && 'responseURL' in response.request
+      ? String((response.request as { responseURL?: string }).responseURL || '')
+      : '') || undefined;
+
+  const check = verifyBackendOriginHeaders(
+    getHeaderValue(response.headers, 'x-backend-origin-verified'),
+    getHeaderValue(response.headers, 'x-authorized-origin'),
+    responseUrl
+  );
+
+  if (!check.ok) {
+    return Promise.reject(
+      new ApiError(
+        check.reason || 'Backend did not authorize this frontend domain.',
+        403,
+        'ORIGIN_NOT_AUTHORIZED'
+      )
+    );
   }
-  if (activeWorkspaceId) {
-    config.headers['X-Workspace-Id'] = activeWorkspaceId;
-  }
-  return config;
-});
+  return response;
+};
+
+httpClient.interceptors.request.use(attachRequestSecurity);
+serverClient.interceptors.request.use(attachRequestSecurity);
 
 httpClient.interceptors.response.use(
-  (response) => response,
+  verifyResponseOrigin,
   (error: AxiosError<{ message?: string; code?: string }>) => {
+    if (error instanceof ApiError) {
+      return Promise.reject(error);
+    }
     const status = error.response?.status ?? 500;
     const message =
       error.response?.data?.message ||
@@ -121,8 +184,11 @@ httpClient.interceptors.response.use(
 );
 
 serverClient.interceptors.response.use(
-  (response) => response,
+  verifyResponseOrigin,
   (error: AxiosError<{ message?: string; code?: string }>) => {
+    if (error instanceof ApiError) {
+      return Promise.reject(error);
+    }
     const status = error.response?.status ?? 500;
     const message =
       error.response?.data?.message ||

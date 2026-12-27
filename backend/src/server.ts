@@ -13,7 +13,16 @@ import {
   isMongoConnected,
   isMongoRequired,
 } from './db';
-import { isAllowedOrigin, verifyBearerSession } from './middleware/auth';
+import {
+  enforceOriginPolicy,
+  evaluateRequestOrigin,
+  extractOriginFromUrl,
+  isAllowedOrigin,
+  isOriginBlocked,
+  isOriginExemptPath,
+  isStrictOriginCheckEnabled,
+  verifyBearerSession,
+} from './middleware/auth';
 import { createAiRouter } from './routes/ai';
 import authRouter from './routes/auth';
 import { createBillingRouter } from './routes/billing';
@@ -66,38 +75,69 @@ async function startServer() {
   app.use(
     cors((req, callback) => {
       const cleanPath = (req.originalUrl || req.path || '').split('?')[0];
-      if (cleanPath === '/api/v1/payments/checkout/ssl/callback') {
-        // Payment gateway form-POST callback is verified server-side via val_id & tran_id; do not grant credentials/CORS access.
+      if (isOriginExemptPath(cleanPath)) {
+        // Payment gateway and webhook callbacks are verified server-side; do not grant credentials/CORS access.
         return callback(null, { origin: false });
       }
-      const origin = req.header('origin');
-      const host = req.header('x-forwarded-host') || req.header('host');
-      if (isAllowedOrigin(origin, host)) {
+      const originCheck = evaluateRequestOrigin(req);
+      if (originCheck.allowed || originCheck.code === 'ORIGIN_REQUIRED') {
         return callback(null, {
-          origin: true,
-          credentials: true,
+          origin: originCheck.callerOrigin ? originCheck.callerOrigin : false,
+          credentials: Boolean(originCheck.callerOrigin),
           methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-          allowedHeaders: ['Content-Type', 'Authorization', 'X-Workspace-Id', 'X-Requested-With'],
+          allowedHeaders: [
+            'Content-Type',
+            'Authorization',
+            'X-Workspace-Id',
+            'X-Requested-With',
+            'X-Frontend-Origin',
+          ],
+          exposedHeaders: [
+            'X-Backend-Origin-Verified',
+            'X-Authorized-Origin',
+            'X-Strict-Origin-Check',
+          ],
         });
       }
-      const err = new Error('Origin not allowed by CORS') as Error & { status?: number };
+      const err = new Error(originCheck.message || 'Origin not allowed by CORS') as Error & {
+        status?: number;
+        code?: string;
+      };
       err.status = 403;
+      err.code = originCheck.code || 'ORIGIN_NOT_ALLOWED';
       return callback(err);
     })
   );
+
+  // Enforce strict domain/origin cross-check (allowlist + BLOCKED_ORIGINS) before passing any API data.
+  app.use(enforceOriginPolicy);
 
   const httpServer = http.createServer(app);
   const io = new SocketIOServer(httpServer, {
     path: '/socket.io',
     cors: {
-      origin: true,
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, !isStrictOriginCheckEnabled());
+        if (isOriginBlocked(origin) || !isAllowedOrigin(origin)) {
+          return callback(new Error('Origin not allowed by CORS'), false);
+        }
+        return callback(null, true);
+      },
       credentials: true,
     },
     allowRequest: (req, callback) => {
       const origin = req.headers.origin;
+      const referer = req.headers.referer;
       const fwdHost = req.headers['x-forwarded-host'];
       const host = Array.isArray(fwdHost) ? fwdHost[0] : fwdHost || req.headers.host;
-      callback(null, isAllowedOrigin(origin, host));
+      if (isOriginBlocked(origin) || isOriginBlocked(referer)) {
+        return callback(null, false);
+      }
+      if (!origin && !referer) {
+        return callback(null, !isStrictOriginCheckEnabled());
+      }
+      const candidate = origin || extractOriginFromUrl(referer) || undefined;
+      return callback(null, isAllowedOrigin(candidate, host));
     },
   });
 
@@ -132,10 +172,11 @@ async function startServer() {
     })
   );
 
-  const buildHealthPayload = () => {
+  const buildHealthPayload = (req: Request) => {
     const ngrokStatus = getNgrokStatus();
     const db = getMongoStatus();
     const ready = !isMongoRequired() ? !(db.configured && !db.connected) : db.connected;
+    const originCheck = evaluateRequestOrigin(req);
     return {
       ok: true,
       status: ready ? 'ok' : 'degraded',
@@ -144,6 +185,11 @@ async function startServer() {
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
       database: db,
+      originCheck: {
+        verified: Boolean(originCheck.allowed && originCheck.callerOrigin),
+        authorizedOrigin: originCheck.allowed ? originCheck.callerOrigin : null,
+        strictMode: isStrictOriginCheckEnabled(),
+      },
       ngrok: {
         active: ngrokStatus.active,
         url: ngrokStatus.url,
@@ -152,14 +198,14 @@ async function startServer() {
   };
 
   // API health & readiness checks (for local monitoring, Docker, Render, Railway, Cloud Run, UptimeRobot)
-  app.get('/health', (_req, res) => res.json(buildHealthPayload()));
-  app.get('/api/health', (_req, res) => res.json(buildHealthPayload()));
-  app.get('/api/v1/health', (_req, res) => res.json(buildHealthPayload()));
-  app.get('/api/health/ready', (_req, res) => {
+  app.get('/health', (req, res) => res.json(buildHealthPayload(req)));
+  app.get('/api/health', (req, res) => res.json(buildHealthPayload(req)));
+  app.get('/api/v1/health', (req, res) => res.json(buildHealthPayload(req)));
+  app.get('/api/health/ready', (req, res) => {
     const dbReady = isMongoRequired()
       ? isMongoConnected()
       : !isMongoConfigured() || isMongoConnected();
-    const payload = buildHealthPayload();
+    const payload = buildHealthPayload(req);
     return res.status(dbReady ? 200 : 503).json({ ...payload, ok: dbReady });
   });
 
@@ -203,18 +249,28 @@ async function startServer() {
   });
 
   // Clean JSON error handler (prevents leaking stack traces in production)
-  app.use((err: Error & { status?: number; statusCode?: number }, _req: Request, res: Response, _next: NextFunction) => {
-    void _next;
-    const status = err.status || err.statusCode || 500;
-    if (status >= 500) {
-      console.error('[Server] Unhandled error:', err.message);
+  app.use(
+    (
+      err: Error & { status?: number; statusCode?: number; code?: string },
+      _req: Request,
+      res: Response,
+      _next: NextFunction
+    ) => {
+      void _next;
+      const status = err.status || err.statusCode || 500;
+      if (status >= 500) {
+        console.error('[Server] Unhandled error:', err.message);
+      }
+      const message =
+        IS_PROD && status >= 500
+          ? 'Internal server error'
+          : err.message || 'Internal server error';
+      res.status(status).json({
+        ...(err.code ? { code: err.code } : {}),
+        message,
+      });
     }
-    const message =
-      IS_PROD && status >= 500
-        ? 'Internal server error'
-        : err.message || 'Internal server error';
-    res.status(status).json({ message });
-  });
+  );
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(
