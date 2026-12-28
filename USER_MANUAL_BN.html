@@ -1,0 +1,1113 @@
+<!doctype html>
+<html lang="bn">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RelayDesk — সম্পূর্ণ ইউজার ম্যানুয়াল ও পরিচালনা গাইড (বাংলা)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --surface-muted: #f1f5f9;
+        --border: #e2e8f0;
+        --border-strong: #cbd5e1;
+        --text: #0f172a;
+        --text-secondary: #334155;
+        --text-muted: #64748b;
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --accent-soft: #eff6ff;
+        --accent-text: #1e40af;
+        --code-bg: #0f172a;
+        --code-text: #e2e8f0;
+        --warn-bg: #fffbeb;
+        --warn-border: #fde68a;
+        --warn-text: #92400e;
+        --ok-bg: #f0fdf4;
+        --ok-border: #bbf7d0;
+        --ok-text: #166534;
+        --font-sans: 'Hind Siliguri', system-ui, -apple-system, sans-serif;
+        --font-display: 'Plus Jakarta Sans', 'Hind Siliguri', system-ui, sans-serif;
+        --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      }
+
+      html.dark {
+        --bg: #020617;
+        --surface: #0f172a;
+        --surface-muted: #1e293b;
+        --border: #1e293b;
+        --border-strong: #334155;
+        --text: #f8fafc;
+        --text-secondary: #cbd5e1;
+        --text-muted: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.14);
+        --accent-text: #93c5fd;
+        --code-bg: #020617;
+        --code-text: #e2e8f0;
+        --warn-bg: rgba(120, 53, 15, 0.25);
+        --warn-border: rgba(217, 119, 6, 0.45);
+        --warn-text: #fcd34d;
+        --ok-bg: rgba(20, 83, 45, 0.25);
+        --ok-border: rgba(34, 197, 94, 0.4);
+        --ok-text: #86efac;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+        font-family: var(--font-sans);
+        background: var(--bg);
+        color: var(--text);
+      }
+
+      body {
+        margin: 0;
+        font-size: 15px;
+        line-height: 1.75;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Top bar */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        max-width: 1280px;
+        margin: 0 auto;
+        padding: 14px 24px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        font-family: var(--font-display);
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--text);
+        text-decoration: none;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 36px;
+        padding: 0 14px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface);
+        color: var(--text);
+        font-family: var(--font-sans);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 150ms ease, border-color 150ms ease;
+      }
+
+      .btn:hover {
+        background: var(--surface-muted);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+
+      /* Layout */
+      .layout {
+        max-width: 1280px;
+        margin: 0 auto;
+        padding: 28px 24px 64px;
+        display: grid;
+        grid-template-columns: 270px minmax(0, 1fr);
+        gap: 32px;
+        align-items: start;
+      }
+
+      /* Sidebar TOC */
+      .sidebar {
+        position: sticky;
+        top: 84px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px;
+        max-height: calc(100vh - 108px);
+        overflow-y: auto;
+      }
+
+      .search-wrap {
+        margin-bottom: 14px;
+      }
+
+      .search-input {
+        width: 100%;
+        height: 38px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font-sans);
+        font-size: 13px;
+        outline: none;
+        transition: border-color 150ms ease;
+      }
+
+      .search-input:focus {
+        border-color: var(--accent);
+      }
+
+      .toc-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-muted);
+        margin: 0 0 8px 6px;
+      }
+
+      .toc {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .toc a {
+        display: block;
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        text-decoration: none;
+        transition: background 150ms ease, color 150ms ease;
+      }
+
+      .toc a:hover,
+      .toc a.active {
+        background: var(--accent-soft);
+        color: var(--accent-text);
+      }
+
+      /* Main content */
+      .content {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+      }
+
+      .hero {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 32px;
+      }
+
+      .hero-meta {
+        font-size: 13px;
+        color: var(--text-muted);
+        margin-bottom: 10px;
+      }
+
+      .hero h1 {
+        font-family: var(--font-display);
+        font-size: clamp(24px, 3vw, 32px);
+        line-height: 1.3;
+        font-weight: 700;
+        margin: 0 0 12px;
+        letter-spacing: -0.02em;
+        text-wrap: balance;
+      }
+
+      .hero p {
+        margin: 0;
+        max-width: 72ch;
+        color: var(--text-secondary);
+      }
+
+      .section {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 28px 32px;
+        scroll-margin-top: 88px;
+      }
+
+      .section.hidden-by-search {
+        display: none;
+      }
+
+      .section h2 {
+        font-family: var(--font-display);
+        font-size: 20px;
+        font-weight: 700;
+        margin: 0 0 14px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--border);
+        letter-spacing: -0.01em;
+      }
+
+      .section h3 {
+        font-size: 16px;
+        font-weight: 600;
+        margin: 20px 0 8px;
+        color: var(--text);
+      }
+
+      .section p {
+        margin: 0 0 12px;
+        color: var(--text-secondary);
+      }
+
+      .section ul,
+      .section ol {
+        margin: 0 0 14px;
+        padding-left: 22px;
+        color: var(--text-secondary);
+      }
+
+      .section li {
+        margin-bottom: 6px;
+      }
+
+      .section li strong {
+        color: var(--text);
+      }
+
+      /* Module grid */
+      .module-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        margin-top: 16px;
+      }
+
+      .module-item {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 16px;
+        background: var(--bg);
+      }
+
+      .module-item h3 {
+        margin: 0 0 6px;
+        font-size: 15px;
+      }
+
+      .module-item p {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.65;
+      }
+
+      /* Callouts */
+      .callout {
+        border-radius: 10px;
+        padding: 14px 16px;
+        font-size: 14px;
+        margin: 14px 0;
+        border: 1px solid var(--border);
+      }
+
+      .callout-warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+
+      .callout-ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+
+      /* Inline code & code blocks */
+      code {
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        background: var(--surface-muted);
+        color: var(--text);
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+
+      .code-block {
+        position: relative;
+        margin: 14px 0;
+        border-radius: 10px;
+        overflow: hidden;
+        border: 1px solid var(--border-strong);
+        background: var(--code-bg);
+      }
+
+      .code-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 14px;
+        background: rgba(255, 255, 255, 0.04);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: #94a3b8;
+      }
+
+      .copy-btn {
+        font-family: var(--font-sans);
+        font-size: 12px;
+        font-weight: 500;
+        color: #e2e8f0;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 6px;
+        padding: 3px 10px;
+        cursor: pointer;
+        transition: background 150ms ease;
+      }
+
+      .copy-btn:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+
+      pre {
+        margin: 0;
+        padding: 14px 16px;
+        overflow-x: auto;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        line-height: 1.65;
+        color: var(--code-text);
+      }
+
+      pre code {
+        background: none;
+        color: inherit;
+        padding: 0;
+        font-size: inherit;
+      }
+
+      /* Table */
+      .table-wrap {
+        overflow-x: auto;
+        margin: 14px 0;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+
+      th,
+      td {
+        padding: 11px 14px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+
+      th {
+        background: var(--surface-muted);
+        font-weight: 600;
+        color: var(--text);
+        font-size: 13px;
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      /* Flow steps */
+      .steps {
+        list-style: none;
+        padding: 0;
+        margin: 14px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .step {
+        display: grid;
+        grid-template-columns: 32px minmax(0, 1fr);
+        gap: 12px;
+        align-items: start;
+        padding: 12px 14px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg);
+      }
+
+      .step-num {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        background: var(--accent-soft);
+        color: var(--accent-text);
+        font-family: var(--font-mono);
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .step-body strong {
+        display: block;
+        margin-bottom: 2px;
+        color: var(--text);
+      }
+
+      .step-body p {
+        margin: 0;
+        font-size: 14px;
+      }
+
+      /* FAQ */
+      .faq-item {
+        border-top: 1px solid var(--border);
+        padding: 14px 0;
+      }
+
+      .faq-item:first-of-type {
+        border-top: none;
+        padding-top: 0;
+      }
+
+      .faq-item h3 {
+        margin: 0 0 6px;
+        font-size: 15px;
+      }
+
+      .faq-item p {
+        margin: 0;
+        font-size: 14px;
+      }
+
+      .empty-search {
+        display: none;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 32px;
+        text-align: center;
+        color: var(--text-muted);
+      }
+
+      .footer {
+        text-align: center;
+        font-size: 13px;
+        color: var(--text-muted);
+        padding-top: 8px;
+      }
+
+      /* Responsive */
+      @media (max-width: 960px) {
+        .layout {
+          grid-template-columns: 1fr;
+          padding: 18px 16px 48px;
+        }
+
+        .sidebar {
+          position: static;
+          max-height: none;
+        }
+
+        .module-grid {
+          grid-template-columns: 1fr;
+        }
+
+        .hero,
+        .section {
+          padding: 22px 20px;
+        }
+      }
+
+      /* Print / Save as PDF */
+      @media print {
+        @page {
+          margin: 14mm;
+        }
+
+        body {
+          background: #ffffff;
+          color: #0f172a;
+        }
+
+        .topbar,
+        .sidebar,
+        .copy-btn {
+          display: none !important;
+        }
+
+        .layout {
+          display: block;
+          padding: 0;
+          max-width: 100%;
+        }
+
+        .hero,
+        .section {
+          border: 1px solid #cbd5e1;
+          break-inside: avoid;
+          margin-bottom: 14px;
+        }
+
+        .section.hidden-by-search {
+          display: block !important;
+        }
+
+        pre {
+          white-space: pre-wrap;
+          word-break: break-word;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="#top" class="brand">RelayDesk</a>
+        <div class="topbar-actions">
+          <button type="button" class="btn" id="themeToggle" onclick="toggleTheme()">
+            ডার্ক মোড
+          </button>
+          <button type="button" class="btn btn-primary" onclick="window.print()">
+            PDF / প্রিন্ট
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="layout" id="top">
+      <aside class="sidebar" aria-label="সূচিপত্র">
+        <div class="search-wrap">
+          <input
+            type="search"
+            id="searchInput"
+            class="search-input"
+            placeholder="গাইডে খুঁজুন (যেমন: Webuzo, পেমেন্ট)..."
+            oninput="filterSections(this.value)"
+          />
+        </div>
+        <p class="toc-title">সূচিপত্র</p>
+        <ul class="toc" id="tocList">
+          <li><a href="#intro">১. প্রজেক্ট পরিচিতি</a></li>
+          <li><a href="#auth">২. প্রথমবার সেটআপ ও লগইন</a></li>
+          <li><a href="#modules">৩. ড্যাশবোর্ডের সকল মডিউল</a></li>
+          <li><a href="#payment">৪. অনলাইন পেমেন্ট ও SSLCommerz</a></li>
+          <li><a href="#local">৫. লোকাল কম্পিউটারে চালানোর নিয়ম</a></li>
+          <li><a href="#deploy">৬. লাইভ ডিপ্লয়মেন্ট (Webuzo / Vercel)</a></li>
+          <li><a href="#security">৭. ডোমেইন ক্রস-চেক ও নিরাপত্তা</a></li>
+          <li><a href="#health">৮. API হেলথ চেক এন্ডপয়েন্ট</a></li>
+          <li><a href="#faq">৯. সাধারণ সমস্যা ও সমাধান</a></li>
+        </ul>
+      </aside>
+
+      <main class="content">
+        <section class="hero">
+          <div class="hero-meta">বাংলা ইউজার ম্যানুয়াল · সেটআপ ও পরিচালনা গাইড · প্রোডাকশন রেডি</div>
+          <h1>RelayDesk — সম্পূর্ণ ইউজার ম্যানুয়াল ও পরিচালনা গাইড</h1>
+          <p>
+            এই গাইডে <strong>RelayDesk</strong> মাল্টি-চ্যানেল সোশ্যাল মিডিয়া চ্যাট ম্যানেজমেন্ট, CRM,
+            AI অ্যাসিস্ট্যান্ট এবং ই-কমার্স পেমেন্ট প্ল্যাটফর্ম ব্যবহার, লোকাল সেটআপ, নিরাপত্তা
+            কনফিগারেশন এবং Webuzo / Vercel-এ লাইভ করার সম্পূর্ণ নিয়ম সহজ বাংলায় সাজানো হয়েছে।
+          </p>
+        </section>
+
+        <section class="section" id="intro">
+          <h2>১. প্রজেক্ট পরিচিতি</h2>
+          <p>
+            <strong>RelayDesk</strong> একটি আধুনিক ফুল-স্ট্যাক SaaS প্ল্যাটফর্ম, যার মাধ্যমে একটি
+            ড্যাশবোর্ড থেকেই একাধিক চ্যানেলের গ্রাহক মেসেজ, অর্ডার, পেমেন্ট ও AI অটো-রিপ্লাই পরিচালনা
+            করা যায়।
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>অংশ</th>
+                  <th>ফোল্ডার ও প্রযুক্তি</th>
+                  <th>ডিফল্ট পোর্ট</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Frontend</strong></td>
+                  <td><code>frontend/</code> · React + Vite + TypeScript + Tailwind CSS</td>
+                  <td><code>3000</code></td>
+                </tr>
+                <tr>
+                  <td><strong>Backend</strong></td>
+                  <td><code>backend/</code> · Node.js + Express + Socket.IO + MongoDB (Mongoose)</td>
+                  <td><code>4000</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <ul>
+            <li>ইউনিফাইড ইনবক্স: Facebook Messenger, Telegram ও Live Chat Widget</li>
+            <li>AI অ্যাসিস্ট্যান্ট ও AI Brain: বাংলা, Banglish ও ইংরেজি মেসেজে স্মার্ট রিপ্লাই</li>
+            <li>ই-কমার্স ক্যাটালগ, অর্ডার ম্যানেজমেন্ট, পেমেন্ট হিস্ট্রি ও SSLCommerz গেটওয়ে</li>
+            <li>রোল-ভিত্তিক টিম অ্যাক্সেস (RBAC), 2FA নিরাপত্তা এবং SMTP ইমেইল সাপোর্ট</li>
+            <li>দুই-মুখী ডোমেইন ক্রস-চেক ও লাইভ ডাটাবেজ কানেকশন মনিটরিং</li>
+          </ul>
+        </section>
+
+        <section class="section" id="auth">
+          <h2>২. প্রথমবার অ্যাকাউন্ট সেটআপ ও লগইন</h2>
+          <ol class="steps">
+            <li class="step">
+              <span class="step-num">1</span>
+              <div class="step-body">
+                <strong>প্রাথমিক অ্যাডমিন সেটআপ</strong>
+                <p>প্রথমবার অ্যাপ ওপেন করলে নাম, ইমেইল, কোম্পানির নাম ও শক্তিশালী পাসওয়ার্ড দিয়ে মূল অ্যাডমিন অ্যাকাউন্ট তৈরি করুন।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">2</span>
+              <div class="step-body">
+                <strong>লগইন ও রেজিস্ট্রেশন</strong>
+                <p>অ্যাডমিন সেটআপ সম্পন্ন হলে সাধারণ লগইন ফর্ম দিয়ে যেকোনো অনুমোদিত ইউজার সাইন ইন করতে পারবেন।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">3</span>
+              <div class="step-body">
+                <strong>পাসওয়ার্ড রিসেট</strong>
+                <p><code>Forgot Password</code> ব্যবহার করলে ইমেইলে রিসেট লিংক যাবে (Settings বা backend <code>.env</code>-এ SMTP অথবা Resend সেট করা থাকতে হবে)।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">4</span>
+              <div class="step-body">
+                <strong>টু-ফ্যাক্টর অথেন্টিকেশন (2FA)</strong>
+                <p><code>Settings</code> প্যানেল থেকে 2FA চালু করে অ্যাকাউন্টের বাড়তি নিরাপত্তা নিশ্চিত করুন।</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <section class="section" id="modules">
+          <h2>৩. ড্যাশবোর্ডের সকল মডিউল</h2>
+          <div class="module-grid">
+            <div class="module-item">
+              <h3>Overview (ড্যাশবোর্ড)</h3>
+              <p>মোট মেসেজ, সক্রিয় কনভারসেশন, কন্টাক্ট, অর্ডার ও রেসপন্স স্ট্যাটাস এক নজরে দেখা যায়।</p>
+            </div>
+            <div class="module-item">
+              <h3>Unified Inbox (ইনবক্স)</h3>
+              <p>সকল কানেক্টেড চ্যানেলের মেসেজ রিয়েল-টাইমে দেখুন, রিপ্লাই দিন, এজেন্ট অ্যাসাইন করুন এবং সরাসরি Payment Link পাঠান।</p>
+            </div>
+            <div class="module-item">
+              <h3>Channels (চ্যানেল সংযোগ)</h3>
+              <p>Facebook Messenger (Meta App ID, Page ID, Token, Secret) ও Telegram (Bot Token, Webhook Secret) কানেক্ট করুন।</p>
+            </div>
+            <div class="module-item">
+              <h3>CRM Contacts</h3>
+              <p>গ্রাহকের নাম, মোবাইল, ইমেইল ও কাস্টম ফিল্ড সংরক্ষণ করুন। AI চ্যাট থেকে তথ্য অটো-আপডেট করে।</p>
+            </div>
+            <div class="module-item">
+              <h3>AI Assistant ও AI Brain</h3>
+              <p>Gemini AI অটো-রিপ্লাই, ব্যবসার নিয়ম, ডেলিভারি চার্জ ও প্রোফাইল ম্যানেজ করুন। বাংলা/Banglish/ইংরেজিতে পরিমাণ শনাক্ত করে।</p>
+            </div>
+            <div class="module-item">
+              <h3>Ecommerce (পণ্য ও পেমেন্ট)</h3>
+              <p>Products, Orders, Payment History ও SSLCommerz Payment Gateways পরিচালনা করুন।</p>
+            </div>
+            <div class="module-item">
+              <h3>Analytics (রিপোর্ট)</h3>
+              <p>চ্যানেল অনুযায়ী মেসেজ ট্রেন্ড, এজেন্ট পারফরম্যান্স ও রেসপন্স মেট্রিক্স গ্রাফে দেখুন।</p>
+            </div>
+            <div class="module-item">
+              <h3>Team &amp; Agents</h3>
+              <p>নতুন এজেন্ট বা ম্যানেজার যোগ করুন, টিম তৈরি করুন ও রোল অনুযায়ী পারমিশন নির্ধারণ করুন।</p>
+            </div>
+            <div class="module-item">
+              <h3>Live Chat Widget</h3>
+              <p>আপনার ওয়েবসাইটে লাইভ চ্যাট বসাতে উইজেটের রঙ, নাম ও এমবেড কোড কাস্টমাইজ করুন।</p>
+            </div>
+            <div class="module-item">
+              <h3>Billing &amp; Plans</h3>
+              <p>সাবস্ক্রিপশন প্ল্যান, ফিচার লিমিট ও ইনভয়েস হিস্ট্রি দেখুন।</p>
+            </div>
+            <div class="module-item">
+              <h3>Settings ও নিরাপত্তা</h3>
+              <p>Users &amp; Roles, SMTP Email, 2FA, API Keys, Outbound Webhooks ও Active Sessions পরিচালনা করুন।</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="payment">
+          <h2>৪. অনলাইন পেমেন্ট লিংক ও SSLCommerz ফ্লো</h2>
+          <p>গ্রাহক ইনবক্সে অনলাইন পেমেন্ট করতে চাইলে নিচের ধাপে পুরো প্রক্রিয়া সম্পন্ন হয়:</p>
+          <ol class="steps">
+            <li class="step">
+              <span class="step-num">1</span>
+              <div class="step-body">
+                <strong>পণ্যের পরিমাণ ও দাম হিসাব</strong>
+                <p>গ্রাহক ইনবক্সে পরিমাণ বললে (যেমন: "২টা লাগবে", "2 pcs") সার্ভার বর্তমান দাম (বা সক্রিয় <code>salePrice</code>), পরিমাণ ও ডেলিভারি চার্জ অনুযায়ী মোট টাকা হিসাব করে।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">2</span>
+              <div class="step-body">
+                <strong>সুরক্ষিত পেমেন্ট লিংক পাঠানো</strong>
+                <p>ইউনিক টোকেনসহ চেকআউট লিংক (<code>?pay_token=...</code>) তৈরি হয়ে গ্রাহকের ইনবক্সে যায়। লাইভ লিংকের জন্য Settings বা backend <code>.env</code>-এ <code>APP_PUBLIC_URL</code> সেট রাখুন।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">3</span>
+              <div class="step-body">
+                <strong>চেকআউট ও SSLCommerz পেমেন্ট</strong>
+                <p>গ্রাহক নাম, মোবাইল নম্বর, শহর ও ডেলিভারি ঠিকানা দিয়ে পেমেন্ট মেথড নির্বাচন করে <strong>Pay via SSLCommerz</strong> চাপবেন। ঠিকানায় পোস্টকোড না থাকলে ডিফল্ট <code>1000</code> ব্যবহৃত হয়।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">4</span>
+              <div class="step-body">
+                <strong>সফল পেমেন্ট মোডাল ও অর্ডার রেকর্ড</strong>
+                <p>পেমেন্ট সফল হলে <strong>Payment Successful!</strong> মোডাল (অর্ডার আইডি কপি করার বাটনসহ) দেখা যায়। অর্ডার তালিকা (<code>Confirmed / Paid</code>), Payment History, স্টক ও ইনবক্স রসিদ স্বয়ংক্রিয়ভাবে আপডেট হয়।</p>
+              </div>
+            </li>
+          </ol>
+          <div class="callout callout-ok">
+            নিরাপত্তার জন্য প্রতিটি পেমেন্ট লিংক শুধুমাত্র একবারই ব্যবহার করা যায়—একই লিংকে দ্বিতীয়বার পেমেন্ট করার চেষ্টা করলে সার্ভার তা ব্লক করে দেয়।
+          </div>
+        </section>
+
+        <section class="section" id="local">
+          <h2>৫. লোকাল কম্পিউটারে চালানোর নিয়ম</h2>
+          <h3>ধাপ ১: backend/.env ফাইল তৈরি</h3>
+          <p><code>backend/.env.example</code> কপি করে <code>backend/.env</code> তৈরি করুন এবং নিজের তথ্য বসান:</p>
+          <div class="code-block">
+            <div class="code-header">
+              <span>backend/.env</span>
+              <button type="button" class="copy-btn" onclick="copyCode(this)">কপি করুন</button>
+            </div>
+            <pre><code>NODE_ENV=development
+PORT=4000
+APP_URL=http://localhost:3000
+APP_PUBLIC_URL=http://localhost:3000
+CORS_ORIGIN=http://localhost:3000
+ALLOWED_ORIGINS=http://localhost:3000
+MONGODB_URI=mongodb://127.0.0.1:27017/relaydesk
+REQUIRE_MONGODB=true
+AUTH_TOKEN_SECRET=your_random_32_byte_hex_secret
+SMTP_ENCRYPTION_KEY=your_random_32_byte_hex_secret
+GEMINI_API_KEY=your_gemini_api_key</code></pre>
+          </div>
+          <h3>ধাপ ২: frontend এনভায়রনমেন্ট ফাইল</h3>
+          <p>
+            <code>frontend/.env.development.example</code> কপি করে
+            <code>frontend/.env.development.local</code> তৈরি করুন। কোনো গোপন API key বা ডাটাবেজ
+            পাসওয়ার্ড কখনোই <code>VITE_*</code> ফাইলে রাখবেন না।
+          </p>
+          <h3>ধাপ ৩: ইনস্টল ও রান</h3>
+          <div class="code-block">
+            <div class="code-header">
+              <span>Terminal</span>
+              <button type="button" class="copy-btn" onclick="copyCode(this)">কপি করুন</button>
+            </div>
+            <pre><code>npm install
+npm run dev</code></pre>
+          </div>
+          <p>
+            প্রোডাকশন বিল্ড ও যাচাইয়ের জন্য চালান: <code>npm run lint</code>,
+            <code>npm run build</code> এবং <code>npm start</code>।
+          </p>
+        </section>
+
+        <section class="section" id="deploy">
+          <h2>৬. লাইভ ডিপ্লয়মেন্ট (Webuzo / Vercel)</h2>
+
+          <h3>ক. Webuzo প্যানেলে Backend লাইভ</h3>
+          <ol class="steps">
+            <li class="step">
+              <span class="step-num">1</span>
+              <div class="step-body">
+                <strong>Node.js ও সাবডোমেইন সেটআপ</strong>
+                <p>Webuzo-তে <code>api.yourdomain.com</code> সাবডোমেইন তৈরি করে Let's Encrypt SSL চালু করুন এবং Node.js 20/22 LTS ইনস্টল করুন।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">2</span>
+              <div class="step-body">
+                <strong>ফাইল আপলোড (node_modules ছাড়া)</strong>
+                <p><code>backend/</code> ফোল্ডারের ফাইলগুলো সার্ভারে আপলোড করুন (যেমন: <code>/home/username/relaydesk-backend</code>)।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">3</span>
+              <div class="step-body">
+                <strong>প্রোডাকশন .env সেটআপ</strong>
+                <p><code>NODE_ENV=production</code>, MongoDB Atlas <code>MONGODB_URI</code>, <code>REQUIRE_MONGODB=true</code>, <code>AUTH_TOKEN_SECRET</code>, <code>SMTP_ENCRYPTION_KEY</code>, <code>APP_URL</code>, <code>APP_PUBLIC_URL</code>, <code>CORS_ORIGIN</code>, <code>ALLOWED_ORIGINS</code> ও <code>STRICT_ORIGIN_CHECK=true</code> সেট করুন।</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">4</span>
+              <div class="step-body">
+                <strong>বিল্ড ও Application Manager চালু</strong>
+                <p>SSH টার্মিনালে <code>npm install &amp;&amp; npm run build</code> চালিয়ে Webuzo <strong>Application Manager</strong>-এ Startup File হিসেবে <code>dist/server.js</code> (বা <code>npm start</code>) দিন।</p>
+              </div>
+            </li>
+          </ol>
+
+          <h3>খ. Vercel-এ Backend ডিপ্লয়</h3>
+          <p>
+            প্রজেক্টে আগে থেকেই <code>backend/vercel.json</code> ও <code>backend/api/index.ts</code>
+            প্রস্তুত আছে। Vercel-এ প্রজেক্ট ইমপোর্ট করার সময় <strong>Root Directory</strong> হিসেবে
+            <code>backend</code> সিলেক্ট করুন এবং সব Environment Variable যোগ করে ডিপ্লয় করুন।
+          </p>
+
+          <h3>গ. Frontend লাইভ কনফিগারেশন</h3>
+          <div class="code-block">
+            <div class="code-header">
+              <span>frontend/.env.production.local</span>
+              <button type="button" class="copy-btn" onclick="copyCode(this)">কপি করুন</button>
+            </div>
+            <pre><code>VITE_APP_NAME=RelayDesk
+VITE_APP_ENV=production
+VITE_APP_PUBLIC_URL=https://yourdomain.com
+VITE_API_BASE_URL=https://api.yourdomain.com/api/v1
+VITE_SERVER_ORIGIN=https://api.yourdomain.com
+VITE_WS_URL=https://api.yourdomain.com
+VITE_HEALTH_CHECK_URL=https://api.yourdomain.com/api/health
+VITE_TRUSTED_BACKEND_ORIGINS=https://api.yourdomain.com
+VITE_REQUIRE_DB_CONNECTION=true
+VITE_REQUIRE_ORIGIN_VERIFICATION=true
+VITE_ENABLE_DEBUG_LOGS=false</code></pre>
+          </div>
+        </section>
+
+        <section class="section" id="security">
+          <h2>৭. দুই-মুখী ডোমেইন ক্রস-চেক ও নিরাপত্তা</h2>
+          <ul>
+            <li><strong><code>CORS_ORIGIN</code> / <code>ALLOWED_ORIGINS</code>:</strong> শুধুমাত্র এখানে অনুমোদিত ফ্রন্টএন্ড ডোমেইনই ব্যাকএন্ড থেকে API ডাটা পাবে।</li>
+            <li><strong><code>BLOCKED_ORIGINS</code> / <code>DENIED_ORIGINS</code>:</strong> এখানে কোনো ডোমেইন (যেমন: <code>evil.com</code>, <code>https://blocked.com</code>, <code>*.spam.com</code>) থাকলে তা কখনো ডাটা পাবে না (<code>403</code> ব্লক হবে)।</li>
+            <li><strong><code>STRICT_ORIGIN_CHECK=true</code>:</strong> ভেরিফাইড <code>Origin</code>, <code>Referer</code> বা <code>X-Frontend-Origin</code> ছাড়া API রিকোয়েস্ট ব্লক করে।</li>
+            <li><strong><code>ENFORCE_ENV_ALLOWLIST=true</code>:</strong> শুধুমাত্র <code>.env</code>-এ তালিকাভুক্ত ডোমেইনগুলোকেই অনুমোদন দেয়।</li>
+            <li><strong>Frontend যাচাই:</strong> ব্যাকএন্ড রেসপন্সে <code>X-Backend-Origin-Verified: true</code> এবং সঠিক <code>X-Authorized-Origin</code> না মিললে ফ্রন্টএন্ড কোনো ডাটা গ্রহণ করে না।</li>
+          </ul>
+          <div class="callout callout-warn">
+            <strong>নিরাপত্তা সতর্কতা:</strong> কখনোই <code>.env</code> ফাইল, <code>MONGODB_URI</code>,
+            <code>AUTH_TOKEN_SECRET</code>, <code>SMTP_ENCRYPTION_KEY</code>, <code>GEMINI_API_KEY</code>
+            বা SSLCommerz Store Password GitHub-এ আপলোড বা কারো সাথে শেয়ার করবেন না।
+          </div>
+        </section>
+
+        <section class="section" id="health">
+          <h2>৮. API হেলথ চেক এন্ডপয়েন্টসমূহ</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>এন্ডপয়েন্ট</th>
+                  <th>উদ্দেশ্য</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>GET /health</code></td>
+                  <td>ব্যাকএন্ড স্ট্যাটাস ও ডাটাবেজ কানেকশন</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/health</code></td>
+                  <td>ফ্রন্টএন্ড গেট ও মনিটরিং হেলথ চেক</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/health</code></td>
+                  <td>API v1 হেলথ চেক</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/health/ready</code></td>
+                  <td>রেডিনেস চেক (ডাটাবেজ কানেক্ট না থাকলে <code>503</code>)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="section" id="faq">
+          <h2>৯. সাধারণ সমস্যা ও সমাধান (FAQ)</h2>
+          <div class="faq-item">
+            <h3>ফ্রন্টএন্ডে "Database Not Connected / Connection Error" দেখাচ্ছে</h3>
+            <p>
+              <code>backend/.env</code>-এ সঠিক <code>MONGODB_URI</code> বসান ও ব্যাকএন্ড রিস্টার্ট
+              করুন। ডাটাবেজ কানেক্ট হলে প্রতি ৫ সেকেন্ডে অটো-চেক হয়ে এরর নিজে থেকেই চলে যাবে (অথবা
+              <strong>Retry Connection</strong> বাটনে ক্লিক করুন)।
+            </p>
+          </div>
+          <div class="faq-item">
+            <h3>"Frontend Domain Not Authorized / Domain Blocked by Backend" দেখাচ্ছে</h3>
+            <p>
+              আপনার লাইভ ফ্রন্টএন্ড URL-টি ব্যাকএন্ডের <code>CORS_ORIGIN</code> ও
+              <code>ALLOWED_ORIGINS</code>-এ আছে কিনা এবং <code>BLOCKED_ORIGINS</code>-এ নেই কিনা
+              নিশ্চিত করুন।
+            </p>
+          </div>
+          <div class="faq-item">
+            <h3>Webuzo-তে 502 Bad Gateway আসছে</h3>
+            <p>
+              SSH দিয়ে <code>npm run build</code> চালানো হয়েছে কিনা, <code>PORT</code> ঠিক আছে কিনা
+              এবং <code>MONGODB_URI</code> সঠিক কিনা Node.js app log-এ চেক করুন।
+            </p>
+          </div>
+          <div class="faq-item">
+            <h3>পেমেন্ট লিংকে localhost আসছে</h3>
+            <p>
+              Settings প্যানেল অথবা <code>backend/.env</code>-এ <code>APP_PUBLIC_URL</code>-এ আপনার
+              লাইভ ডোমেইন (<code>https://yourdomain.com</code>) সেট করুন।
+            </p>
+          </div>
+          <div class="faq-item">
+            <h3>পাসওয়ার্ড রিসেট ইমেইল যাচ্ছে না</h3>
+            <p>
+              <code>Settings → SMTP Email</code> অথবা <code>backend/.env</code>-এ SMTP / Resend তথ্য
+              বসিয়ে টেস্ট ইমেইল পাঠিয়ে চেক করুন।
+            </p>
+          </div>
+        </section>
+
+        <div class="empty-search" id="emptySearch">
+          আপনার খোঁজা শব্দ অনুযায়ী কোনো অংশ পাওয়া যায়নি। অন্য শব্দ দিয়ে চেষ্টা করুন।
+        </div>
+
+        <footer class="footer">
+          RelayDesk ইউজার ম্যানুয়াল ও পরিচালনা গাইড (বাংলা) · প্রিন্ট বা Save as PDF করতে উপরের বাটনে ক্লিক করুন
+        </footer>
+      </main>
+    </div>
+
+    <script>
+      (function () {
+        const saved = localStorage.getItem('relaydesk-manual-theme');
+        if (saved === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+        updateThemeButton();
+        observeSections();
+      })();
+
+      function updateThemeButton() {
+        const btn = document.getElementById('themeToggle');
+        if (!btn) return;
+        const isDark = document.documentElement.classList.contains('dark');
+        btn.textContent = isDark ? 'লাইট মোড' : 'ডার্ক মোড';
+      }
+
+      function toggleTheme() {
+        const isDark = document.documentElement.classList.toggle('dark');
+        localStorage.setItem('relaydesk-manual-theme', isDark ? 'dark' : 'light');
+        updateThemeButton();
+      }
+
+      function copyCode(button) {
+        const block = button.closest('.code-block');
+        const code = block ? block.querySelector('pre code') : null;
+        if (!code) return;
+        const text = code.textContent || '';
+        const finish = () => {
+          const prev = button.textContent;
+          button.textContent = 'কপি হয়েছে';
+          setTimeout(() => {
+            button.textContent = prev;
+          }, 1500);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(finish).catch(() => {});
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand('copy');
+            finish();
+          } catch {}
+          document.body.removeChild(ta);
+        }
+      }
+
+      function filterSections(rawQuery) {
+        const query = (rawQuery || '').trim().toLowerCase();
+        const sections = document.querySelectorAll('.content .section');
+        let visibleCount = 0;
+
+        sections.forEach((sec) => {
+          const text = (sec.textContent || '').toLowerCase();
+          const match = !query || text.includes(query);
+          sec.classList.toggle('hidden-by-search', !match);
+          if (match) visibleCount += 1;
+        });
+
+        const empty = document.getElementById('emptySearch');
+        if (empty) {
+          empty.style.display = visibleCount === 0 ? 'block' : 'none';
+        }
+      }
+
+      function observeSections() {
+        const links = document.querySelectorAll('#tocList a');
+        const sections = document.querySelectorAll('.content .section');
+        if (!('IntersectionObserver' in window) || !sections.length) return;
+
+        const observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (!entry.isIntersecting) return;
+              const id = entry.target.getAttribute('id');
+              links.forEach((link) => {
+                link.classList.toggle('active', link.getAttribute('href') === '#' + id);
+              });
+            });
+          },
+          { rootMargin: '-20% 0px -65% 0px' }
+        );
+
+        sections.forEach((sec) => observer.observe(sec));
+      }
+    </script>
+  </body>
+</html>
