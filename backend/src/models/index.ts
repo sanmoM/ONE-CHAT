@@ -328,6 +328,45 @@ const AiUserProfileSchema = new Schema(
 );
 AiUserProfileSchema.index({ workspaceId: 1, contactId: 1 }, { unique: true });
 
+const AiProviderSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    workspaceId: { type: String, required: true, index: true },
+    label: { type: String, required: true },
+    provider: {
+      type: String,
+      enum: [
+        'gemini',
+        'groq',
+        'openrouter',
+        'mistral',
+        'together',
+        'deepseek',
+        'huggingface',
+        'custom_openai',
+      ],
+      required: true,
+      default: 'gemini',
+    },
+    model: { type: String, required: true },
+    baseUrl: { type: String, default: '' },
+    apiKeyEncrypted: { type: String, default: '' },
+    hasApiKey: { type: Boolean, default: false },
+    maskedApiKey: { type: String, default: '' },
+    enabled: { type: Boolean, default: true },
+    priority: { type: Number, default: 10 },
+    isFreeTier: { type: Boolean, default: false },
+    lastStatus: { type: String, enum: ['idle', 'ok', 'error'], default: 'idle' },
+    lastError: { type: String, default: '' },
+    lastUsedAt: { type: String, default: '' },
+    successCount: { type: Number, default: 0 },
+    errorCount: { type: Number, default: 0 },
+    createdAt: { type: String, required: true },
+    updatedAt: { type: String, required: true },
+  },
+  { timestamps: false }
+);
+
 const AiUsageSchema = new Schema(
   {
     workspaceId: { type: String, required: true, unique: true },
@@ -586,6 +625,8 @@ export const AiBrainEntryModel =
   mongoose.models.AiBrainEntry || mongoose.model('AiBrainEntry', AiBrainEntrySchema);
 export const AiUserProfileModel =
   mongoose.models.AiUserProfile || mongoose.model('AiUserProfile', AiUserProfileSchema);
+export const AiProviderModel =
+  mongoose.models.AiProvider || mongoose.model('AiProvider', AiProviderSchema);
 export const AiUsageModel = mongoose.models.AiUsage || mongoose.model('AiUsage', AiUsageSchema);
 export const SubscriptionModel =
   mongoose.models.Subscription || mongoose.model('Subscription', SubscriptionSchema);

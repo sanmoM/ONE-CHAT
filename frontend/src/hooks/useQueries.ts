@@ -37,6 +37,7 @@ export const queryKeys = {
   agents: ['agents'] as const,
   teams: ['teams'] as const,
   ai: ['ai'] as const,
+  aiProviders: ['ai', 'providers'] as const,
   aiBrain: ['ai-brain'] as const,
   ecommerce: ['ecommerce'] as const,
   billingAudit: ['billing-audit'] as const,
@@ -397,7 +398,45 @@ export function useUpdateAiSettingsMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (settings: AiSettings) => aiApi.updateSettings(settings),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.ai }),
+    onMutate: async (nextSettings) => {
+      await qc.cancelQueries({ queryKey: queryKeys.ai });
+      const previous = qc.getQueryData<{
+        settings: AiSettings;
+        knowledge: unknown[];
+        usage: unknown;
+      }>(queryKeys.ai);
+      if (previous) {
+        qc.setQueryData(queryKeys.ai, {
+          ...previous,
+          settings: nextSettings,
+        });
+      }
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.previous) {
+        qc.setQueryData(queryKeys.ai, context.previous);
+      }
+    },
+    onSuccess: (saved) => {
+      const current = qc.getQueryData<{
+        settings: AiSettings;
+        knowledge: unknown[];
+        usage: unknown;
+      }>(queryKeys.ai);
+      if (current) {
+        qc.setQueryData(queryKeys.ai, {
+          ...current,
+          settings: saved,
+        });
+      }
+      qc.invalidateQueries({ queryKey: queryKeys.ai });
+      if (saved.autoReplyEnabled) {
+        qc.invalidateQueries({ queryKey: queryKeys.conversations });
+        qc.invalidateQueries({ queryKey: queryKeys.messengerState });
+        qc.invalidateQueries({ queryKey: queryKeys.telegramState });
+      }
+    },
   });
 }
 
@@ -510,6 +549,45 @@ export function useDeleteBrainUserMutation() {
   return useMutation({
     mutationFn: aiApi.deleteBrainUser,
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiBrain }),
+  });
+}
+
+export function useAiProvidersQuery() {
+  return useQuery({
+    queryKey: queryKeys.aiProviders,
+    queryFn: aiApi.getProviders,
+  });
+}
+
+export function useCreateAiProviderMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.createProvider,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiProviders }),
+  });
+}
+
+export function useUpdateAiProviderMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.updateProvider,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiProviders }),
+  });
+}
+
+export function useDeleteAiProviderMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.deleteProvider,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiProviders }),
+  });
+}
+
+export function useTestAiProviderMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: aiApi.testProvider,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.aiProviders }),
   });
 }
 

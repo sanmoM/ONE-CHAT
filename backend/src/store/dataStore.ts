@@ -24,6 +24,7 @@ import {
   AgentModel,
   AiBrainEntryModel,
   AiKnowledgeModel,
+  AiProviderModel,
   AiSettingsModel,
   AiUsageModel,
   AiUserProfileModel,
@@ -67,6 +68,9 @@ import type {
   Agent,
   AiBrainEntry,
   AiKnowledgeItem,
+  AiProviderConfigInternal,
+  AiProviderConfigPublic,
+  AiProviderKind,
   AiSettings,
   AiUsageMetrics,
   AiUserProfile,
@@ -268,6 +272,7 @@ const mem = {
   workflows: [] as Array<AutomationWorkflow & { workspaceId: string }>,
   executions: [] as Array<AutomationExecution & { workspaceId: string }>,
   aiKnowledge: [] as Array<AiKnowledgeItem & { workspaceId: string }>,
+  aiProviders: [] as Array<AiProviderConfigInternal & { workspaceId: string }>,
   aiBrainEntries: [] as Array<AiBrainEntry & { workspaceId: string }>,
   aiUserProfiles: [] as Array<AiUserProfile & { workspaceId: string }>,
   aiSettings: new Map<string, AiSettings>(),
@@ -1501,6 +1506,63 @@ export const dataStore = {
     return structuredClone(rest);
   },
 
+  async updateConversationAiMeta(
+    workspaceId: string,
+    conversationId: string,
+    patch: Partial<
+      Pick<
+        Conversation,
+        'status' | 'priority' | 'assignedTeam' | 'sentiment' | 'tags'
+      >
+    >
+  ): Promise<Conversation | null> {
+    if (isMongoConnected()) {
+      const doc = await ConversationModel.findOneAndUpdate(
+        { id: conversationId, workspaceId },
+        { $set: patch },
+        { returnDocument: 'after' }
+      ).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, psid: _p, ...rest } = stripMongoMeta(doc) as any;
+      void _w;
+      void _p;
+      return rest as Conversation;
+    }
+    const conv = mem.conversations.find(
+      (c) => c.id === conversationId && c.workspaceId === workspaceId
+    );
+    if (!conv) return null;
+    Object.assign(conv, patch);
+    const { workspaceId: _w, psid: _p, ...rest } = conv;
+    void _w;
+    void _p;
+    return structuredClone(rest);
+  },
+
+  async setMessageTranslation(
+    workspaceId: string,
+    conversationId: string,
+    messageId: string,
+    translatedText: string
+  ): Promise<boolean> {
+    const clean = translatedText.trim();
+    if (!clean) return false;
+    if (isMongoConnected()) {
+      const res = await ConversationModel.updateOne(
+        { id: conversationId, workspaceId, 'messages.id': messageId },
+        { $set: { 'messages.$.translatedText': clean } }
+      );
+      return (res.modifiedCount ?? 0) > 0;
+    }
+    const conv = mem.conversations.find(
+      (c) => c.id === conversationId && c.workspaceId === workspaceId
+    );
+    const msg = conv?.messages.find((m) => m.id === messageId);
+    if (!msg) return false;
+    msg.translatedText = clean;
+    return true;
+  },
+
   // ---------------- CONTACTS ----------------
   async listContacts(workspaceId: string): Promise<Contact[]> {
     if (isMongoConnected()) {
@@ -1802,7 +1864,15 @@ export const dataStore = {
       void _ws1;
       void _ws2;
       return {
-        settings: settings as AiSettings,
+        settings: {
+          ...DEFAULT_AI_SETTINGS,
+          ...(settings as AiSettings),
+          handoffTeam: (settings as AiSettings).handoffTeam?.trim() || 'Customer Operations',
+          targetLanguage: (settings as AiSettings).targetLanguage?.trim() || 'English',
+          handoffKeywords: Array.isArray((settings as AiSettings).handoffKeywords)
+            ? (settings as AiSettings).handoffKeywords
+            : [],
+        },
         knowledge: stripMongoList(knowledgeDocs).map(({ workspaceId: _w, ...k }) => {
           void _w;
           return k as AiKnowledgeItem;
@@ -1810,8 +1880,17 @@ export const dataStore = {
         usage: usage as AiUsageMetrics,
       };
     }
+    const memSettings = mem.aiSettings.get(workspaceId) ?? DEFAULT_AI_SETTINGS;
     return {
-      settings: structuredClone(mem.aiSettings.get(workspaceId) ?? DEFAULT_AI_SETTINGS),
+      settings: structuredClone({
+        ...DEFAULT_AI_SETTINGS,
+        ...memSettings,
+        handoffTeam: memSettings.handoffTeam?.trim() || 'Customer Operations',
+        targetLanguage: memSettings.targetLanguage?.trim() || 'English',
+        handoffKeywords: Array.isArray(memSettings.handoffKeywords)
+          ? memSettings.handoffKeywords
+          : [],
+      }),
       knowledge: structuredClone(
         mem.aiKnowledge
           .filter((k) => k.workspaceId === workspaceId)
@@ -1825,18 +1904,27 @@ export const dataStore = {
   },
 
   async updateAiSettings(workspaceId: string, settings: AiSettings): Promise<AiSettings> {
+    const normalized: AiSettings = {
+      ...DEFAULT_AI_SETTINGS,
+      ...settings,
+      handoffTeam: settings.handoffTeam?.trim() || 'Customer Operations',
+      targetLanguage: settings.targetLanguage?.trim() || 'English',
+      handoffKeywords: Array.isArray(settings.handoffKeywords)
+        ? Array.from(new Set(settings.handoffKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean)))
+        : [],
+    };
     if (isMongoConnected()) {
       const doc = await AiSettingsModel.findOneAndUpdate(
         { workspaceId },
-        { $set: { ...settings, workspaceId } },
+        { $set: { ...normalized, workspaceId } },
         { upsert: true, returnDocument: 'after' }
       ).lean<Record<string, any>>();
       const { workspaceId: _w, ...rest } = stripMongoMeta(doc!) as any;
       void _w;
       return rest as AiSettings;
     }
-    mem.aiSettings.set(workspaceId, structuredClone(settings));
-    return structuredClone(settings);
+    mem.aiSettings.set(workspaceId, structuredClone(normalized));
+    return structuredClone(normalized);
   },
 
   async addAiKnowledge(
@@ -1975,6 +2063,231 @@ export const dataStore = {
     mem.aiBrainEntries = mem.aiBrainEntries.filter(
       (b) => !(b.id === id && b.workspaceId === workspaceId)
     );
+  },
+
+  async listAiProviders(workspaceId: string): Promise<AiProviderConfigPublic[]> {
+    const toPublic = (raw: Record<string, any>): AiProviderConfigPublic => {
+      const { workspaceId: _w, apiKeyEncrypted: _k, ...pub } = raw;
+      void _w;
+      void _k;
+      return pub as AiProviderConfigPublic;
+    };
+    if (isMongoConnected()) {
+      const docs = await AiProviderModel.find({ workspaceId })
+        .sort({ priority: 1, createdAt: 1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(toPublic);
+    }
+    return structuredClone(
+      mem.aiProviders
+        .filter((p) => p.workspaceId === workspaceId)
+        .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
+        .map(toPublic)
+    );
+  },
+
+  async listAiProvidersWithSecrets(
+    workspaceId: string
+  ): Promise<Array<AiProviderConfigPublic & { apiKey: string }>> {
+    const mapSecret = (raw: Record<string, any>): AiProviderConfigPublic & { apiKey: string } => {
+      const { workspaceId: _w, apiKeyEncrypted, ...pub } = raw;
+      void _w;
+      let apiKey = '';
+      if (apiKeyEncrypted && typeof apiKeyEncrypted === 'string') {
+        try {
+          apiKey = decryptSecret(apiKeyEncrypted);
+        } catch {
+          apiKey = '';
+        }
+      }
+      return { ...(pub as AiProviderConfigPublic), apiKey };
+    };
+    if (isMongoConnected()) {
+      const docs = await AiProviderModel.find({ workspaceId, enabled: true })
+        .sort({ priority: 1, createdAt: 1 })
+        .lean<Record<string, any>[]>();
+      return stripMongoList(docs).map(mapSecret);
+    }
+    return mem.aiProviders
+      .filter((p) => p.workspaceId === workspaceId && p.enabled)
+      .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
+      .map((p) => mapSecret(p as unknown as Record<string, any>));
+  },
+
+  async getAiProviderByIdWithSecret(
+    workspaceId: string,
+    id: string
+  ): Promise<(AiProviderConfigPublic & { apiKey: string }) | null> {
+    let raw: Record<string, any> | null = null;
+    if (isMongoConnected()) {
+      const doc = await AiProviderModel.findOne({ id, workspaceId }).lean<Record<string, any>>();
+      if (doc) raw = stripMongoMeta(doc) as Record<string, any>;
+    } else {
+      const found = mem.aiProviders.find((p) => p.id === id && p.workspaceId === workspaceId);
+      if (found) raw = structuredClone(found) as unknown as Record<string, any>;
+    }
+    if (!raw) return null;
+    const { workspaceId: _w, apiKeyEncrypted, ...pub } = raw;
+    void _w;
+    let apiKey = '';
+    if (apiKeyEncrypted && typeof apiKeyEncrypted === 'string') {
+      try {
+        apiKey = decryptSecret(apiKeyEncrypted);
+      } catch {
+        apiKey = '';
+      }
+    }
+    return { ...(pub as AiProviderConfigPublic), apiKey };
+  },
+
+  async createAiProvider(
+    workspaceId: string,
+    input: {
+      label: string;
+      provider: AiProviderKind;
+      model: string;
+      baseUrl: string;
+      apiKey?: string;
+      enabled: boolean;
+      priority: number;
+      isFreeTier: boolean;
+    }
+  ): Promise<AiProviderConfigPublic> {
+    const now = new Date().toISOString();
+    const rawKey = (input.apiKey || '').trim();
+    const internal: AiProviderConfigInternal & { workspaceId: string } = {
+      id: `aip_${crypto.randomBytes(6).toString('hex')}`,
+      workspaceId,
+      label: input.label.trim(),
+      provider: input.provider,
+      model: input.model.trim(),
+      baseUrl: input.baseUrl.trim(),
+      apiKeyEncrypted: rawKey ? encryptSecret(rawKey) : '',
+      hasApiKey: Boolean(rawKey),
+      maskedApiKey: rawKey ? maskCryptoSecret(rawKey) : '',
+      enabled: input.enabled,
+      priority: Number.isFinite(input.priority) ? Math.max(1, Math.min(999, Math.round(input.priority))) : 10,
+      isFreeTier: input.isFreeTier,
+      lastStatus: 'idle',
+      lastError: '',
+      lastUsedAt: '',
+      successCount: 0,
+      errorCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (isMongoConnected()) {
+      await AiProviderModel.create(internal);
+    } else {
+      mem.aiProviders.push(internal);
+    }
+    const { workspaceId: _w, apiKeyEncrypted: _k, ...pub } = internal;
+    void _w;
+    void _k;
+    return pub;
+  },
+
+  async updateAiProvider(
+    workspaceId: string,
+    id: string,
+    patch: {
+      label?: string;
+      provider?: AiProviderKind;
+      model?: string;
+      baseUrl?: string;
+      apiKey?: string;
+      clearApiKey?: boolean;
+      enabled?: boolean;
+      priority?: number;
+      isFreeTier?: boolean;
+    }
+  ): Promise<AiProviderConfigPublic | null> {
+    const nextPatch: Record<string, any> = { updatedAt: new Date().toISOString() };
+    if (patch.label !== undefined) nextPatch.label = patch.label.trim();
+    if (patch.provider !== undefined) nextPatch.provider = patch.provider;
+    if (patch.model !== undefined) nextPatch.model = patch.model.trim();
+    if (patch.baseUrl !== undefined) nextPatch.baseUrl = patch.baseUrl.trim();
+    if (patch.enabled !== undefined) nextPatch.enabled = patch.enabled;
+    if (patch.isFreeTier !== undefined) nextPatch.isFreeTier = patch.isFreeTier;
+    if (patch.priority !== undefined && Number.isFinite(patch.priority)) {
+      nextPatch.priority = Math.max(1, Math.min(999, Math.round(patch.priority)));
+    }
+    if (patch.clearApiKey) {
+      nextPatch.apiKeyEncrypted = '';
+      nextPatch.hasApiKey = false;
+      nextPatch.maskedApiKey = '';
+    } else if (patch.apiKey !== undefined && patch.apiKey.trim()) {
+      const trimmed = patch.apiKey.trim();
+      nextPatch.apiKeyEncrypted = encryptSecret(trimmed);
+      nextPatch.hasApiKey = true;
+      nextPatch.maskedApiKey = maskCryptoSecret(trimmed);
+    }
+
+    if (isMongoConnected()) {
+      const doc = await AiProviderModel.findOneAndUpdate(
+        { id, workspaceId },
+        { $set: nextPatch },
+        { returnDocument: 'after' }
+      ).lean<Record<string, any>>();
+      if (!doc) return null;
+      const { workspaceId: _w, apiKeyEncrypted: _k, ...pub } = stripMongoMeta(doc) as any;
+      void _w;
+      void _k;
+      return pub as AiProviderConfigPublic;
+    }
+
+    const existing = mem.aiProviders.find((p) => p.id === id && p.workspaceId === workspaceId);
+    if (!existing) return null;
+    Object.assign(existing, nextPatch);
+    const { workspaceId: _w, apiKeyEncrypted: _k, ...pub } = existing;
+    void _w;
+    void _k;
+    return structuredClone(pub);
+  },
+
+  async deleteAiProvider(workspaceId: string, id: string): Promise<void> {
+    if (isMongoConnected()) {
+      await AiProviderModel.deleteOne({ id, workspaceId });
+      return;
+    }
+    mem.aiProviders = mem.aiProviders.filter(
+      (p) => !(p.id === id && p.workspaceId === workspaceId)
+    );
+  },
+
+  async recordAiProviderResult(
+    workspaceId: string,
+    id: string,
+    result: { ok: boolean; error?: string }
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const safeError = result.ok ? '' : String(result.error || 'Provider request failed.').slice(0, 300);
+    if (isMongoConnected()) {
+      await AiProviderModel.updateOne(
+        { id, workspaceId },
+        {
+          $set: {
+            lastStatus: result.ok ? 'ok' : 'error',
+            lastError: safeError,
+            lastUsedAt: now,
+            updatedAt: now,
+          },
+          $inc: result.ok ? { successCount: 1 } : { errorCount: 1 },
+        }
+      );
+      return;
+    }
+    const existing = mem.aiProviders.find((p) => p.id === id && p.workspaceId === workspaceId);
+    if (!existing) return;
+    existing.lastStatus = result.ok ? 'ok' : 'error';
+    existing.lastError = safeError;
+    existing.lastUsedAt = now;
+    existing.updatedAt = now;
+    if (result.ok) {
+      existing.successCount += 1;
+    } else {
+      existing.errorCount += 1;
+    }
   },
 
   async listAiUserProfiles(workspaceId: string): Promise<AiUserProfile[]> {
@@ -2167,6 +2480,42 @@ export const dataStore = {
       usage.dailyCredits.push({ date: today, credits: creditsDelta, autoReplies: autoDelta });
       usage.dailyCredits = usage.dailyCredits.slice(-14);
     }
+    mem.aiUsage.set(workspaceId, usage);
+  },
+
+  async recordAiIntent(workspaceId: string, intentLabel: string): Promise<void> {
+    const clean = intentLabel.trim().slice(0, 48);
+    if (!clean) return;
+    await ensureWorkspaceDefaults(workspaceId);
+    if (isMongoConnected()) {
+      const doc = await AiUsageModel.findOne({ workspaceId });
+      if (!doc) return;
+      const list = Array.isArray(doc.intentBreakdown) ? [...doc.intentBreakdown] : [];
+      const existing = list.find(
+        (item: { intent?: string; count?: number }) =>
+          String(item.intent || '').toLowerCase() === clean.toLowerCase()
+      );
+      if (existing) {
+        existing.count = (existing.count || 0) + 1;
+      } else {
+        list.push({ intent: clean, count: 1 });
+      }
+      list.sort((a: { count?: number }, b: { count?: number }) => (b.count || 0) - (a.count || 0));
+      doc.intentBreakdown = list.slice(0, 10) as any;
+      await doc.save();
+      return;
+    }
+    const usage = mem.aiUsage.get(workspaceId) ?? structuredClone(DEFAULT_AI_USAGE);
+    const existing = usage.intentBreakdown.find(
+      (item) => item.intent.toLowerCase() === clean.toLowerCase()
+    );
+    if (existing) {
+      existing.count += 1;
+    } else {
+      usage.intentBreakdown.push({ intent: clean, count: 1 });
+    }
+    usage.intentBreakdown.sort((a, b) => b.count - a.count);
+    usage.intentBreakdown = usage.intentBreakdown.slice(0, 10);
     mem.aiUsage.set(workspaceId, usage);
   },
 
@@ -3229,7 +3578,11 @@ export const dataStore = {
   ): Promise<Contact> {
     const contactId = `ct_fb_${psid}`;
     const cleanName = displayName?.trim() || '';
-    const cleanAvatar = avatarUrl && avatarUrl.startsWith('https://') ? avatarUrl : undefined;
+    const cleanAvatar =
+      avatarUrl &&
+      (avatarUrl.startsWith('https://') || avatarUrl.startsWith('/api/messenger/avatar/'))
+        ? avatarUrl
+        : undefined;
     if (isMongoConnected()) {
       const existing = await ContactModel.findOne({ id: contactId, workspaceId });
       if (existing) {
@@ -3601,7 +3954,10 @@ export const dataStore = {
         contact.identities = [{ channel: 'facebook', handle: fullName, verified: true }] as any;
         changed = true;
       }
-      if (avatarUrl && avatarUrl.startsWith('https://')) {
+      if (
+        avatarUrl &&
+        (avatarUrl.startsWith('https://') || avatarUrl.startsWith('/api/messenger/avatar/'))
+      ) {
         contact.avatarUrl = avatarUrl;
         changed = true;
       }
@@ -3628,7 +3984,10 @@ export const dataStore = {
       contact.identities = [{ channel: 'facebook', handle: fullName, verified: true }];
       changed = true;
     }
-    if (avatarUrl && avatarUrl.startsWith('https://')) {
+    if (
+      avatarUrl &&
+      (avatarUrl.startsWith('https://') || avatarUrl.startsWith('/api/messenger/avatar/'))
+    ) {
       contact.avatarUrl = avatarUrl;
       changed = true;
     }

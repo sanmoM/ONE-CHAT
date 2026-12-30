@@ -11,9 +11,11 @@ import {
   createDynamicPaymentLink,
   formatPaymentLinkMessage,
 } from './paymentLinkService';
+import { validateAiProviderBaseUrl } from './aiProviderUrl';
 import type {
   AiBrainEntry,
   AiKnowledgeItem,
+  AiProviderKind,
   AiSettings,
   AiUserProfile,
   Conversation,
@@ -27,8 +29,8 @@ const FALLBACK_MODEL = 'gemini-4-hydrogen';
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
-let cachedClient: GoogleGenAI | null = null;
-let cachedKey = '';
+const geminiClientCache = new Map<string, GoogleGenAI>();
+const MINIMAL_THINKING_MODELS = new Set(['gemini-3.5-flash-lite', 'gemini-helium']);
 
 const BENGALI_DIGITS: Record<string, string> = {
   '০': '0',
@@ -94,66 +96,362 @@ function extractLeadFieldsWithRegex(messages: Message[]): {
   return { phone, email };
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
-  if (!apiKey) {
+function getGeminiClientForKey(apiKey: string): GoogleGenAI {
+  const key = apiKey.trim();
+  if (!key) {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
-  if (!cachedClient || cachedKey !== apiKey) {
-    cachedClient = new GoogleGenAI({
-      apiKey,
+  let client = geminiClientCache.get(key);
+  if (!client) {
+    if (geminiClientCache.size >= 24) {
+      const oldestKey = geminiClientCache.keys().next().value;
+      if (oldestKey) geminiClientCache.delete(oldestKey);
+    }
+    client = new GoogleGenAI({
+      apiKey: key,
       httpOptions: {
         headers: { 'User-Agent': 'aistudio-build' },
         timeout: 25000,
       },
     });
-    cachedKey = apiKey;
+    geminiClientCache.set(key, client);
   }
-  return cachedClient;
+  return client;
 }
 
-async function runInteractionWithFallback(params: {
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+  return getGeminiClientForKey(apiKey);
+}
+
+function extractPromptText(
+  input: Parameters<GoogleGenAI['interactions']['create']>[0]['input']
+): string {
+  if (typeof input === 'string') return input;
+  if (Array.isArray(input)) {
+    const parts: string[] = [];
+    for (const block of input) {
+      if (block && typeof block === 'object' && 'type' in block) {
+        if (block.type === 'text' && 'text' in block && typeof block.text === 'string') {
+          parts.push(block.text);
+        } else if (block.type === 'image') {
+          parts.push('[Customer attached an image; respond helpfully based on surrounding text context.]');
+        }
+      }
+    }
+    return parts.join('\n').trim();
+  }
+  return '';
+}
+
+function stripJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
+async function callOpenAiCompatibleProvider(params: {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  systemInstruction: string;
+  userText: string;
+  expectJson?: boolean;
+  timeoutMs?: number;
+}): Promise<string> {
+  const check = validateAiProviderBaseUrl(params.baseUrl);
+  if (!check.ok) {
+    throw new Error(check.error || 'Invalid AI provider base URL.');
+  }
+
+  const endpoint = check.normalized.endsWith('/chat/completions')
+    ? check.normalized
+    : `${check.normalized}/chat/completions`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 25000);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (params.apiKey?.trim()) {
+      headers.Authorization = `Bearer ${params.apiKey.trim()}`;
+    }
+
+    const body: Record<string, unknown> = {
+      model: params.model,
+      messages: [
+        ...(params.systemInstruction
+          ? [{ role: 'system', content: params.systemInstruction }]
+          : []),
+        { role: 'user', content: params.userText },
+      ],
+      temperature: 0.4,
+    };
+    if (params.expectJson) {
+      body.response_format = { type: 'json_object' };
+    }
+
+    let res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    // Some free/open-weights endpoints reject response_format: json_object with 400
+    if (!res.ok && res.status === 400 && params.expectJson) {
+      delete body.response_format;
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    }
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      let detail = rawText.slice(0, 220);
+      try {
+        const parsedErr = JSON.parse(rawText) as { error?: { message?: string } | string; message?: string };
+        if (typeof parsedErr.error === 'string') detail = parsedErr.error;
+        else if (parsedErr.error?.message) detail = parsedErr.error.message;
+        else if (parsedErr.message) detail = parsedErr.message;
+      } catch {
+        // Keep truncated raw text
+      }
+      throw new Error(`HTTP ${res.status}: ${detail || 'Provider returned an error.'}`);
+    }
+
+    const data = JSON.parse(rawText) as {
+      choices?: Array<{
+        message?: { content?: string | Array<{ type?: string; text?: string }> };
+      }>;
+    };
+    const content = data.choices?.[0]?.message?.content;
+    const text =
+      typeof content === 'string'
+        ? content
+        : Array.isArray(content)
+          ? content
+              .map((c) => (typeof c?.text === 'string' ? c.text : ''))
+              .join('')
+          : '';
+    if (!text.trim()) {
+      throw new Error('Provider returned an empty completion.');
+    }
+    return params.expectJson ? stripJsonCodeFence(text) : text.trim();
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Request timed out while contacting AI provider.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runGeminiInteraction(params: {
+  client: GoogleGenAI;
+  model: string;
   input: Parameters<GoogleGenAI['interactions']['create']>[0]['input'];
   system_instruction: string;
   response_format?: Parameters<GoogleGenAI['interactions']['create']>[0]['response_format'];
-}) {
-  const ai = getGeminiClient();
-  const attempts: Array<{ model: string; thinking_level: 'minimal' | 'low'; timeout: number }> = [
-    { model: PRIMARY_MODEL, thinking_level: 'minimal', timeout: 20000 },
-    { model: FALLBACK_MODEL, thinking_level: 'low', timeout: 25000 },
-  ];
+  timeout?: number;
+  thinking_level?: 'minimal' | 'low';
+}): Promise<{ output_text: string }> {
+  const payload: Parameters<GoogleGenAI['interactions']['create']>[0] = {
+    model: params.model,
+    input: params.input,
+    system_instruction: params.system_instruction,
+    store: false,
+    ...(params.response_format ? { response_format: params.response_format } : {}),
+  };
+  if (params.thinking_level && MINIMAL_THINKING_MODELS.has(params.model)) {
+    payload.generation_config = { thinking_level: params.thinking_level };
+  }
+  const interaction = await params.client.interactions.create(
+    { ...payload, stream: false },
+    {
+      maxRetries: 1,
+      timeout: params.timeout ?? 25000,
+    }
+  );
+  const outputText =
+    interaction && 'output_text' in interaction && typeof interaction.output_text === 'string'
+      ? interaction.output_text
+      : '';
+  return { output_text: outputText };
+}
 
-  let lastError: unknown;
-  for (const attempt of attempts) {
-    try {
-      return await ai.interactions.create(
-        {
-          model: attempt.model,
-          input: params.input,
-          system_instruction: params.system_instruction,
-          generation_config: { thinking_level: attempt.thinking_level },
-          store: false,
-          ...(params.response_format ? { response_format: params.response_format } : {}),
-        },
-        { maxRetries: 1, timeout: attempt.timeout }
-      );
-    } catch (err) {
-      lastError = err;
-      const status = (err as { status?: number })?.status;
-      if (status === 400 || status === 401 || status === 403) {
-        break;
+async function runInteractionWithFallback(params: {
+  workspaceId?: string;
+  input: Parameters<GoogleGenAI['interactions']['create']>[0]['input'];
+  system_instruction: string;
+  response_format?: Parameters<GoogleGenAI['interactions']['create']>[0]['response_format'];
+}): Promise<{ output_text: string }> {
+  const errors: string[] = [];
+  const expectJson = Boolean(params.response_format);
+
+  // 1) Try workspace-configured Gemini & free text AI providers in priority order
+  if (params.workspaceId) {
+    const providers = await dataStore.listAiProvidersWithSecrets(params.workspaceId);
+    for (const provider of providers) {
+      try {
+        if (provider.provider === 'gemini') {
+          if (!provider.apiKey) {
+            throw new Error('Gemini API key is missing.');
+          }
+          const client = getGeminiClientForKey(provider.apiKey);
+          const result = await runGeminiInteraction({
+            client,
+            model: provider.model || PRIMARY_MODEL,
+            input: params.input,
+            system_instruction: params.system_instruction,
+            response_format: params.response_format,
+            thinking_level: 'minimal',
+            timeout: 22000,
+          });
+          await dataStore.recordAiProviderResult(params.workspaceId, provider.id, { ok: true });
+          return result;
+        }
+
+        const userText = extractPromptText(params.input);
+        const text = await callOpenAiCompatibleProvider({
+          baseUrl: provider.baseUrl,
+          apiKey: provider.apiKey,
+          model: provider.model,
+          systemInstruction: expectJson
+            ? `${params.system_instruction}\n\nIMPORTANT: Return valid JSON only, with no markdown fences or extra text.`
+            : params.system_instruction,
+          userText,
+          expectJson,
+          timeoutMs: 22000,
+        });
+        await dataStore.recordAiProviderResult(params.workspaceId, provider.id, { ok: true });
+        return { output_text: text };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Provider request failed.';
+        errors.push(`${provider.label}: ${msg}`);
+        await dataStore.recordAiProviderResult(params.workspaceId, provider.id, {
+          ok: false,
+          error: msg,
+        });
       }
     }
   }
 
-  const errMsg = lastError instanceof Error ? lastError.message : 'Gemini AI request failed.';
-  if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(errMsg)) {
-    throw new Error('Gemini API key is invalid or unauthorized. Please verify GEMINI_API_KEY.');
+  // 2) Fallback to built-in server GEMINI_API_KEY
+  if (process.env.GEMINI_API_KEY?.trim()) {
+    const ai = getGeminiClient();
+    const attempts: Array<{ model: string; thinking_level: 'minimal' | 'low'; timeout: number }> = [
+      { model: PRIMARY_MODEL, thinking_level: 'minimal', timeout: 20000 },
+      { model: FALLBACK_MODEL, thinking_level: 'low', timeout: 25000 },
+    ];
+
+    let lastError: unknown;
+    for (const attempt of attempts) {
+      try {
+        return await runGeminiInteraction({
+          client: ai,
+          model: attempt.model,
+          input: params.input,
+          system_instruction: params.system_instruction,
+          response_format: params.response_format,
+          thinking_level: attempt.thinking_level,
+          timeout: attempt.timeout,
+        });
+      } catch (err) {
+        lastError = err;
+        const status = (err as { status?: number })?.status;
+        if (status === 400 || status === 401 || status === 403) {
+          break;
+        }
+      }
+    }
+
+    const errMsg = lastError instanceof Error ? lastError.message : 'Gemini AI request failed.';
+    errors.push(`Built-in Gemini: ${errMsg}`);
+  } else if (errors.length === 0) {
+    throw new Error(
+      'No AI provider is configured. Add a Gemini or free text AI model API in AI Assistant > AI Models & APIs, or set GEMINI_API_KEY on the server.'
+    );
   }
-  if (/RESOURCE_EXHAUSTED|429/i.test(errMsg)) {
-    throw new Error('Gemini AI rate limit reached. Please retry in a few seconds.');
+
+  const combined = errors[errors.length - 1] || 'All configured AI providers failed.';
+  if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(combined)) {
+    throw new Error('AI API key is invalid or unauthorized. Check your AI Models & APIs settings.');
   }
-  throw new Error(errMsg);
+  if (/RESOURCE_EXHAUSTED|429/i.test(combined)) {
+    throw new Error('AI rate limit reached across configured providers. Please retry shortly.');
+  }
+  throw new Error(combined);
+}
+
+export async function testAiProviderConnection(provider: {
+  provider: AiProviderKind;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+}): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  provider: AiProviderKind;
+  message: string;
+  error?: string;
+}> {
+  const start = Date.now();
+  try {
+    let replyText = '';
+    if (provider.provider === 'gemini') {
+      if (!provider.apiKey.trim()) {
+        throw new Error('Gemini API key is required.');
+      }
+      const client = getGeminiClientForKey(provider.apiKey);
+      const res = await runGeminiInteraction({
+        client,
+        model: provider.model || PRIMARY_MODEL,
+        input: 'Reply with exactly: OK',
+        system_instruction: 'Reply concisely with OK.',
+        thinking_level: 'minimal',
+        timeout: 18000,
+      });
+      replyText = res.output_text.trim();
+    } else {
+      replyText = await callOpenAiCompatibleProvider({
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        model: provider.model,
+        systemInstruction: 'Reply concisely with OK.',
+        userText: 'Reply with exactly: OK',
+        expectJson: false,
+        timeoutMs: 18000,
+      });
+    }
+    const latencyMs = Date.now() - start;
+    return {
+      ok: true,
+      latencyMs,
+      model: provider.model,
+      provider: provider.provider,
+      message: replyText ? `Connected (${replyText.slice(0, 40)})` : 'Connected successfully.',
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - start;
+    const message = err instanceof Error ? err.message : 'Connection test failed.';
+    return {
+      ok: false,
+      latencyMs,
+      model: provider.model,
+      provider: provider.provider,
+      message: 'Connection test failed.',
+      error: message,
+    };
+  }
 }
 
 function isAllowedRemoteImageHost(hostname: string): boolean {
@@ -396,6 +694,11 @@ export interface GeneratedAiReplyResult {
     orderNumber: string;
     isBengali: boolean;
   };
+  confidence?: number;
+  sentiment?: 'Positive' | 'Neutral' | 'Negative';
+  intent?: string;
+  translatedCustomerText?: string;
+  conversationSummary?: string;
   extracted: {
     name?: string;
     phone?: string;
@@ -701,6 +1004,19 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       ? `LEAD INFO COLLECTION RULE: The following user details are still MISSING from our user database: ${leadStatus.missing.join(', ')}. First answer the user message helpfully, then at the end of the same message politely and naturally ask the user to share ONLY the details that are still missing and NOT already provided in the conversation or latest message. Do NOT ask again for any detail that is already saved or just shared by the customer.`
       : 'LEAD INFO RULE: All required user contact details are saved (or collection is disabled). Do NOT ask again for name, phone, or email.',
     'EXTRACTION RULE: Carefully inspect the customer messages and extract any real Name, Mobile Number, Email Address, or short useful fact/preference the customer explicitly shared about themselves. Leave a field empty string "" if the customer did NOT share it in the chat (do not copy generic display handles or placeholders).',
+    'QUALITY & SIGNALS RULE: Estimate your honest reply confidence (0.0 to 1.0) in the "confidence" field (lower if the question requires human escalation, missing policy info, or ambiguous payment/refund disputes).',
+    settings.sentimentAlerts
+      ? 'SENTIMENT RULE: Classify the latest customer tone into "sentiment": "Positive", "Neutral", or "Negative".'
+      : '',
+    settings.intentDetection
+      ? 'INTENT RULE: Return a short 2-3 word label in "intent" (e.g. "Order Status", "Pricing", "Product Info", "Refund / Return", "Complaint", "General Support").'
+      : '',
+    settings.autoTranslate
+      ? `TRANSLATION RULE: Translate the customer target message into ${settings.targetLanguage || 'English'} inside "translatedCustomerText" (return empty string "" if it is already in ${settings.targetLanguage || 'English'}).`
+      : '',
+    settings.autoSummary && conversation.messages.filter((m) => !m.isInternalNote).length > 6
+      ? 'SUMMARY RULE: Provide a concise 2-3 sentence handoff summary of the entire conversation in "conversationSummary" (plain text, NO asterisk * characters).'
+      : '',
     advancePaymentNumber
       ? `ADVANCE PAYMENT RULE: If the customer asks about advance payment (অগ্রিম পেমেন্ট, advance, booking fee, bKash, Nagad, Rocket, payment number, how to pay in advance), ALWAYS clearly provide our payment phone number: ${advancePaymentNumber}.`
       : '',
@@ -793,6 +1109,7 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     : promptText;
 
   const interaction = await runInteractionWithFallback({
+    workspaceId,
     input,
     system_instruction: systemInstruction,
     response_format: {
@@ -821,6 +1138,35 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
             type: 'string',
             description: 'Optional short 1-sentence summary note about what the user needs or prefers.',
           },
+          confidence: {
+            type: 'number',
+            description: 'Honest confidence score between 0.0 and 1.0 for this reply.',
+          },
+          sentiment: {
+            type: 'string',
+            enum: ['Positive', 'Neutral', 'Negative'],
+            description: 'Sentiment of the customer target message.',
+          },
+          intent: {
+            type: 'string',
+            description: 'Short 2-3 word customer intent category.',
+          },
+          ...(settings.autoTranslate
+            ? {
+                translatedCustomerText: {
+                  type: 'string',
+                  description: `Translation of the latest customer message into ${settings.targetLanguage || 'English'}, or empty string if already in that language.`,
+                },
+              }
+            : {}),
+          ...(settings.autoSummary && conversation.messages.filter((m) => !m.isInternalNote).length > 6
+            ? {
+                conversationSummary: {
+                  type: 'string',
+                  description: 'Concise 2-3 sentence handoff recap with zero asterisk (*) characters.',
+                },
+              }
+            : {}),
           ...(ecomActive
             ? {
                 orderIntent: {
@@ -921,6 +1267,11 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
   let extractedPhone = '';
   let extractedEmail = '';
   let userNote = '';
+  let confidence: number | undefined;
+  let sentiment: 'Positive' | 'Neutral' | 'Negative' | undefined;
+  let intent = '';
+  let translatedCustomerText = '';
+  let conversationSummary = '';
   let orderIntent:
     | {
         shouldCreateOrder?: boolean;
@@ -968,6 +1319,11 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
       extractedPhone?: unknown;
       extractedEmail?: unknown;
       userNote?: unknown;
+      confidence?: unknown;
+      sentiment?: unknown;
+      intent?: unknown;
+      translatedCustomerText?: unknown;
+      conversationSummary?: unknown;
       orderIntent?: typeof orderIntent;
       cancelIntent?: typeof cancelIntent;
       productMediaIntent?: typeof productMediaIntent;
@@ -978,6 +1334,25 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     if (typeof parsed.extractedPhone === 'string') extractedPhone = parsed.extractedPhone.trim();
     if (typeof parsed.extractedEmail === 'string') extractedEmail = parsed.extractedEmail.trim();
     if (typeof parsed.userNote === 'string') userNote = parsed.userNote.trim();
+    if (typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)) {
+      confidence = Math.max(0, Math.min(1, parsed.confidence));
+    }
+    if (
+      parsed.sentiment === 'Positive' ||
+      parsed.sentiment === 'Neutral' ||
+      parsed.sentiment === 'Negative'
+    ) {
+      sentiment = parsed.sentiment;
+    }
+    if (typeof parsed.intent === 'string') {
+      intent = stripAsterisks(parsed.intent).slice(0, 48);
+    }
+    if (typeof parsed.translatedCustomerText === 'string') {
+      translatedCustomerText = stripAsterisks(parsed.translatedCustomerText).slice(0, 2000);
+    }
+    if (typeof parsed.conversationSummary === 'string') {
+      conversationSummary = stripAsterisks(parsed.conversationSummary).slice(0, 800);
+    }
     if (parsed.orderIntent && typeof parsed.orderIntent === 'object') {
       orderIntent = parsed.orderIntent;
     }
@@ -1486,6 +1861,11 @@ export async function generateConversationAiReplyWithLeadCapture(params: {
     orderUpdated,
     mediaAttachment,
     cancelPrompt,
+    confidence,
+    sentiment,
+    intent: intent || undefined,
+    translatedCustomerText: translatedCustomerText || undefined,
+    conversationSummary: conversationSummary || undefined,
     extracted: {
       name: safeNameToPersist || orderCreated?.customerName || undefined,
       phone: safePhoneToPersist || orderCreated?.customerPhone || undefined,
@@ -1564,6 +1944,7 @@ export async function generateConversationSuggestions(params: {
     : promptText;
 
   const interaction = await runInteractionWithFallback({
+    workspaceId,
     input,
     system_instruction:
       'Generate 2 natural human-like customer support draft replies in the customer language. NEVER use any asterisk (*) characters. Return JSON with a "suggestions" array of 2 strings.',
@@ -1639,6 +2020,7 @@ export async function runAiSandboxTask(params: {
   };
 
   const interaction = await runInteractionWithFallback({
+    workspaceId,
     input: [
       `Customer: ${contactName} | Channel: ${conversation.channel}`,
       `Handoff Enabled: ${settings.humanHandoffEnabled} | Handoff Keywords: ${settings.handoffKeywords.join(', ') || 'None'}`,

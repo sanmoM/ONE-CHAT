@@ -6,7 +6,16 @@ import {
   dispatchAiReplyToConversation,
   triggerAutoReplyActivationSweep,
 } from '../services/aiReplyRunner';
-import { generateConversationSuggestions, runAiSandboxTask } from '../services/geminiAi';
+import {
+  AI_PROVIDER_PRESETS,
+  getAiProviderPreset,
+  validateAiProviderBaseUrl,
+} from '../services/aiProviderUrl';
+import {
+  generateConversationSuggestions,
+  runAiSandboxTask,
+  testAiProviderConnection,
+} from '../services/geminiAi';
 import { dataStore } from '../store/dataStore';
 import type { Conversation } from '../types';
 
@@ -17,12 +26,12 @@ const aiSettingsSchema = z.object({
   autoReplyEnabled: z.boolean(),
   autoSummary: z.boolean(),
   autoTranslate: z.boolean(),
-  targetLanguage: z.string().trim().min(2).max(60),
+  targetLanguage: z.string().trim().min(2).max(60).default('English'),
   sentimentAlerts: z.boolean(),
   intentDetection: z.boolean(),
   humanHandoffEnabled: z.boolean(),
-  handoffKeywords: z.array(z.string().trim().min(1).max(60)),
-  handoffTeam: z.string().trim().min(1).max(80),
+  handoffKeywords: z.array(z.string().trim().max(60)).default([]),
+  handoffTeam: z.string().trim().max(80).default('Customer Operations'),
   confidenceThreshold: z.number().min(0).max(1),
   collectLeadInfo: z.boolean().optional(),
 });
@@ -80,6 +89,40 @@ const sandboxSchema = z.object({
   task: z.enum(['summary', 'reply', 'translate', 'sentiment', 'intent']),
 });
 
+const aiProviderKindSchema = z.enum([
+  'gemini',
+  'groq',
+  'openrouter',
+  'mistral',
+  'together',
+  'deepseek',
+  'huggingface',
+  'custom_openai',
+]);
+
+const aiProviderCreateSchema = z.object({
+  label: z.string().trim().min(2).max(100),
+  provider: aiProviderKindSchema,
+  model: z.string().trim().min(1).max(160),
+  baseUrl: z.string().trim().max(400).optional(),
+  apiKey: z.string().trim().max(500).optional(),
+  enabled: z.boolean().default(true),
+  priority: z.number().int().min(1).max(999).default(10),
+  isFreeTier: z.boolean().default(true),
+});
+
+const aiProviderPatchSchema = z.object({
+  label: z.string().trim().min(2).max(100).optional(),
+  provider: aiProviderKindSchema.optional(),
+  model: z.string().trim().min(1).max(160).optional(),
+  baseUrl: z.string().trim().max(400).optional(),
+  apiKey: z.string().trim().max(500).optional(),
+  clearApiKey: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+  priority: z.number().int().min(1).max(999).optional(),
+  isFreeTier: z.boolean().optional(),
+});
+
 async function loadConversationAndContact(
   workspaceId: string,
   conversationId: string
@@ -133,7 +176,20 @@ export function createAiRouter(io: SocketIOServer): Router {
     }
     const workspaceId = getWorkspaceId(req);
     const prev = await dataStore.getAiBundle(workspaceId);
-    const updated = await dataStore.updateAiSettings(workspaceId, parsed.data);
+    const normalizedKeywords = Array.from(
+      new Set(
+        parsed.data.handoffKeywords
+          .map((kw) => kw.trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    const updated = await dataStore.updateAiSettings(workspaceId, {
+      ...prev.settings,
+      ...parsed.data,
+      targetLanguage: parsed.data.targetLanguage.trim() || 'English',
+      handoffTeam: parsed.data.handoffTeam.trim() || prev.settings.handoffTeam || 'Customer Operations',
+      handoffKeywords: normalizedKeywords,
+    });
     io.to(`workspace:${workspaceId}`).emit('ai:updated', {
       enabled: updated.enabled,
       autoReplyEnabled: updated.autoReplyEnabled,
@@ -404,6 +460,122 @@ export function createAiRouter(io: SocketIOServer): Router {
         message: err instanceof Error ? err.message : 'AI preview failed.',
       });
     }
+  });
+
+  // ---------------- AI PROVIDERS & MODELS (Multi-Gemini + Free Text APIs) ----------------
+  router.get('/providers', requireAuth, async (req, res) => {
+    const workspaceId = getWorkspaceId(req);
+    const providers = await dataStore.listAiProviders(workspaceId);
+    return res.json({
+      providers,
+      presets: AI_PROVIDER_PRESETS,
+      serverDefaultGeminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
+  });
+
+  router.post('/providers', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const parsed = aiProviderCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ message: parsed.error.issues[0]?.message || 'Invalid AI provider configuration.' });
+    }
+    const preset = getAiProviderPreset(parsed.data.provider);
+    let baseUrl = '';
+    if (parsed.data.provider !== 'gemini') {
+      const candidateUrl = parsed.data.baseUrl?.trim() || preset.defaultBaseUrl;
+      const checked = validateAiProviderBaseUrl(candidateUrl);
+      if (!checked.ok) {
+        return res.status(400).json({ message: checked.error || 'Invalid AI provider Base URL.' });
+      }
+      baseUrl = checked.normalized;
+    } else if (!parsed.data.apiKey?.trim()) {
+      return res.status(400).json({ message: 'API key is required for Google Gemini providers.' });
+    }
+
+    const workspaceId = getWorkspaceId(req);
+    const created = await dataStore.createAiProvider(workspaceId, {
+      label: parsed.data.label,
+      provider: parsed.data.provider,
+      model: parsed.data.model,
+      baseUrl,
+      apiKey: parsed.data.apiKey,
+      enabled: parsed.data.enabled,
+      priority: parsed.data.priority,
+      isFreeTier: parsed.data.isFreeTier,
+    });
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'providers' });
+    return res.status(201).json(created);
+  });
+
+  router.patch('/providers/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const parsed = aiProviderPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ message: parsed.error.issues[0]?.message || 'Invalid AI provider update.' });
+    }
+    const workspaceId = getWorkspaceId(req);
+    const existing = await dataStore.getAiProviderByIdWithSecret(workspaceId, String(req.params.id));
+    if (!existing) {
+      return res.status(404).json({ message: 'AI provider not found.' });
+    }
+
+    const nextProvider = parsed.data.provider ?? existing.provider;
+    let nextBaseUrl = parsed.data.baseUrl;
+    if (nextProvider === 'gemini') {
+      nextBaseUrl = '';
+    } else if (parsed.data.baseUrl !== undefined || parsed.data.provider !== undefined) {
+      const preset = getAiProviderPreset(nextProvider);
+      const candidate =
+        parsed.data.baseUrl !== undefined
+          ? parsed.data.baseUrl
+          : existing.baseUrl || preset.defaultBaseUrl;
+      const checked = validateAiProviderBaseUrl(candidate);
+      if (!checked.ok) {
+        return res.status(400).json({ message: checked.error || 'Invalid AI provider Base URL.' });
+      }
+      nextBaseUrl = checked.normalized;
+    }
+
+    const updated = await dataStore.updateAiProvider(workspaceId, String(req.params.id), {
+      ...parsed.data,
+      baseUrl: nextBaseUrl,
+    });
+    if (!updated) {
+      return res.status(404).json({ message: 'AI provider not found.' });
+    }
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'providers' });
+    return res.json(updated);
+  });
+
+  router.delete('/providers/:id', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const workspaceId = getWorkspaceId(req);
+    await dataStore.deleteAiProvider(workspaceId, String(req.params.id));
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'providers' });
+    return res.json({ ok: true });
+  });
+
+  router.post('/providers/:id/test', requireAuth, requireSameOriginOrHeader, async (req, res) => {
+    const workspaceId = getWorkspaceId(req);
+    const found = await dataStore.getAiProviderByIdWithSecret(workspaceId, String(req.params.id));
+    if (!found) {
+      return res.status(404).json({ message: 'AI provider not found.' });
+    }
+    const result = await testAiProviderConnection({
+      provider: found.provider,
+      model: found.model,
+      baseUrl: found.baseUrl,
+      apiKey: found.apiKey,
+    });
+    await dataStore.recordAiProviderResult(workspaceId, found.id, {
+      ok: result.ok,
+      error: result.error,
+    });
+    const refreshed = await dataStore.listAiProviders(workspaceId);
+    const updatedProvider = refreshed.find((p) => p.id === found.id) || null;
+    io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'providers' });
+    return res.json({ ...result, providerConfig: updatedProvider });
   });
 
   return router;

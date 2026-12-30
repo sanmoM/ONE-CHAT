@@ -249,6 +249,8 @@ export function evaluateRequestOrigin(req: Request): OriginVerificationResult {
 export function isOriginExemptPath(cleanPath: string): boolean {
   return (
     cleanPath === '/api/v1/payments/checkout/ssl/callback' ||
+    cleanPath.startsWith('/api/webhooks/') ||
+    cleanPath === '/api/webhooks' ||
     cleanPath.startsWith('/webhooks/') ||
     cleanPath === '/webhooks'
   );

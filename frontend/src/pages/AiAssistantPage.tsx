@@ -25,6 +25,7 @@ import {
   useAddKnowledgeMutation,
   useAiBrainQuery,
   useAiBundleQuery,
+  useAiProvidersQuery,
   useAiSandboxMutation,
   useConversationsQuery,
   useDeleteKnowledgeMutation,
@@ -33,6 +34,7 @@ import {
 } from '@/hooks/useQueries';
 import { useAppStore } from '@/store/useAppStore';
 import { AiBrainTab } from '@/components/shared/AiBrainTab';
+import { AiProvidersTab } from '@/components/shared/AiProvidersTab';
 import { Button } from '@/components/ui/button';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { StatusIndicator } from '@/components/ui/status-indicator';
@@ -43,6 +45,7 @@ import { formatRelativeTime } from '@/lib/utils';
 export function AiAssistantPage() {
   const { data: aiData } = useAiBundleQuery();
   const { data: brainData } = useAiBrainQuery();
+  const { data: providersData } = useAiProvidersQuery();
   const { data: conversations = [] } = useConversationsQuery();
   const { data: teams = [] } = useTeamsQuery();
   const updateSettings = useUpdateAiSettingsMutation();
@@ -51,7 +54,7 @@ export function AiAssistantPage() {
   const runAiSandbox = useAiSandboxMutation();
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'brain' | 'settings' | 'sandbox'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'brain' | 'providers' | 'settings' | 'sandbox'>('dashboard');
   const [selectedConvId, setSelectedConvId] = useState('');
   const [sandboxTask, setSandboxTask] = useState<
     'summary' | 'reply' | 'translate' | 'sentiment' | 'intent'
@@ -59,6 +62,7 @@ export function AiAssistantPage() {
   const [sandboxOutput, setSandboxOutput] = useState('');
 
   const [newKeyword, setNewKeyword] = useState('');
+  const [draftThreshold, setDraftThreshold] = useState<number | null>(null);
   const [kbTitle, setKbTitle] = useState('');
   const [kbCategory, setKbCategory] = useState('Logistics');
   const [kbContent, setKbContent] = useState('');
@@ -66,6 +70,72 @@ export function AiAssistantPage() {
   const settings = aiData?.settings;
   const knowledge = aiData?.knowledge ?? [];
   const usage = aiData?.usage;
+
+  const teamOptions = useMemo(() => {
+    const set = new Set<string>();
+    teams.forEach((t) => {
+      if (t.name?.trim()) set.add(t.name.trim());
+    });
+    if (settings?.handoffTeam?.trim()) {
+      set.add(settings.handoffTeam.trim());
+    }
+    if (set.size === 0) {
+      set.add('Customer Operations');
+    }
+    return Array.from(set);
+  }, [teams, settings?.handoffTeam]);
+
+  const effectiveHandoffTeam =
+    settings?.handoffTeam && teamOptions.includes(settings.handoffTeam)
+      ? settings.handoffTeam
+      : teamOptions[0] || 'Customer Operations';
+
+  const displayedThreshold = draftThreshold ?? settings?.confidenceThreshold ?? 0.85;
+
+  const saveSettings = (next: typeof settings, toastTitle?: string) => {
+    if (!next) return;
+    const payload = {
+      ...next,
+      handoffTeam: next.handoffTeam?.trim() || effectiveHandoffTeam,
+      targetLanguage: next.targetLanguage?.trim() || 'English',
+      handoffKeywords: Array.from(
+        new Set((next.handoffKeywords || []).map((k) => k.trim().toLowerCase()).filter(Boolean))
+      ),
+    };
+    updateSettings.mutate(payload, {
+      onSuccess: () => {
+        if (toastTitle) {
+          pushToast({ title: toastTitle });
+        }
+      },
+      onError: (err) => {
+        pushToast({
+          title: 'Could not save AI settings',
+          description: err instanceof Error ? err.message : 'Please try again.',
+          variant: 'error',
+        });
+      },
+    });
+  };
+
+  const addHandoffKeyword = () => {
+    if (!settings) return;
+    const cleaned = newKeyword.trim().toLowerCase();
+    if (!cleaned) return;
+    if (settings.handoffKeywords.some((k) => k.toLowerCase() === cleaned)) {
+      setNewKeyword('');
+      pushToast({ title: `"${cleaned}" is already in the list` });
+      return;
+    }
+    saveSettings(
+      {
+        ...settings,
+        handoffKeywords: [...settings.handoffKeywords, cleaned],
+      },
+      `Added handoff keyword "${cleaned}"`
+    );
+    setNewKeyword('');
+  };
 
   const sentimentSummary = useMemo(() => {
     const counts = { Positive: 0, Neutral: 0, Negative: 0 };
@@ -124,10 +194,9 @@ export function AiAssistantPage() {
           <Switch
             checked={settings.enabled}
             aria-label="Enable AI Copilot"
-            onCheckedChange={(enabled) => {
-              updateSettings.mutate({ ...settings, enabled });
-              pushToast({ title: `AI Copilot ${enabled ? 'enabled' : 'disabled'}` });
-            }}
+            onCheckedChange={(enabled) =>
+              saveSettings({ ...settings, enabled }, `AI Copilot ${enabled ? 'enabled' : 'disabled'}`)
+            }
           />
         </div>
       </div>
@@ -141,12 +210,17 @@ export function AiAssistantPage() {
             id: 'brain',
             label: `AI Brain & User DB (${(brainData?.entries.length ?? 0) + (brainData?.userProfiles.length ?? 0)})`,
           },
+          {
+            id: 'providers',
+            label: `AI Models & APIs (${providersData?.providers.length ?? 0})`,
+          },
           { id: 'settings', label: 'AI Settings & Handoff' },
           { id: 'sandbox', label: `Copilot Sandbox & Knowledge (${knowledge.length})` },
         ]}
       />
 
       {activeTab === 'brain' && <AiBrainTab />}
+      {activeTab === 'providers' && <AiProvidersTab />}
 
       {activeTab === 'dashboard' && (
         <div className="space-y-5">
@@ -350,8 +424,12 @@ export function AiAssistantPage() {
                 </div>
                 <Switch
                   checked={settings.replySuggestions}
+                  aria-label="Enable inbox reply suggestions"
                   onCheckedChange={(replySuggestions) =>
-                    updateSettings.mutate({ ...settings, replySuggestions })
+                    saveSettings(
+                      { ...settings, replySuggestions },
+                      `Reply suggestions ${replySuggestions ? 'enabled' : 'disabled'}`
+                    )
                   }
                 />
               </div>
@@ -363,10 +441,13 @@ export function AiAssistantPage() {
                 <Select
                   value={settings.tone}
                   onChange={(e) =>
-                    updateSettings.mutate({
-                      ...settings,
-                      tone: e.target.value as typeof settings.tone,
-                    })
+                    saveSettings(
+                      {
+                        ...settings,
+                        tone: e.target.value as typeof settings.tone,
+                      },
+                      `Reply tone set to ${e.target.value}`
+                    )
                   }
                 >
                   <option value="Professional">Professional</option>
@@ -387,12 +468,17 @@ export function AiAssistantPage() {
                   </div>
                   <Switch
                     checked={settings.autoReplyEnabled}
-                    onCheckedChange={(autoReplyEnabled) => {
-                      updateSettings.mutate({ ...settings, autoReplyEnabled });
-                      pushToast({
-                        title: `Auto-reply ${autoReplyEnabled ? 'enabled' : 'disabled'}`,
-                      });
-                    }}
+                    aria-label="Enable autonomous auto-reply"
+                    onCheckedChange={(autoReplyEnabled) =>
+                      saveSettings(
+                        {
+                          ...settings,
+                          enabled: autoReplyEnabled ? true : settings.enabled,
+                          autoReplyEnabled,
+                        },
+                        `Auto-reply ${autoReplyEnabled ? 'enabled' : 'disabled'}`
+                      )
+                    }
                   />
                 </div>
 
@@ -407,12 +493,13 @@ export function AiAssistantPage() {
                   </div>
                   <Switch
                     checked={settings.collectLeadInfo !== false}
-                    onCheckedChange={(collectLeadInfo) => {
-                      updateSettings.mutate({ ...settings, collectLeadInfo });
-                      pushToast({
-                        title: `Lead info collection ${collectLeadInfo ? 'enabled' : 'paused'}`,
-                      });
-                    }}
+                    aria-label="Enable auto-collect lead info"
+                    onCheckedChange={(collectLeadInfo) =>
+                      saveSettings(
+                        { ...settings, collectLeadInfo },
+                        `Lead info collection ${collectLeadInfo ? 'enabled' : 'paused'}`
+                      )
+                    }
                   />
                 </div>
 
@@ -422,7 +509,7 @@ export function AiAssistantPage() {
                       Auto-Reply Confidence Threshold
                     </span>
                     <span className="font-mono font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
-                      {(settings.confidenceThreshold * 100).toFixed(0)}%
+                      {(displayedThreshold * 100).toFixed(0)}%
                     </span>
                   </div>
                   <input
@@ -430,14 +517,30 @@ export function AiAssistantPage() {
                     min={0.6}
                     max={0.98}
                     step={0.02}
-                    value={settings.confidenceThreshold}
-                    onChange={(e) =>
-                      updateSettings.mutate({
-                        ...settings,
-                        confidenceThreshold: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-blue-600"
+                    aria-label="Auto-reply confidence threshold"
+                    value={displayedThreshold}
+                    onChange={(e) => setDraftThreshold(Number(e.target.value))}
+                    onPointerUp={(e) => {
+                      const next = Number((e.target as HTMLInputElement).value);
+                      setDraftThreshold(null);
+                      if (next !== settings.confidenceThreshold) {
+                        saveSettings(
+                          { ...settings, confidenceThreshold: next },
+                          `Confidence threshold set to ${(next * 100).toFixed(0)}%`
+                        );
+                      }
+                    }}
+                    onKeyUp={(e) => {
+                      const next = Number((e.target as HTMLInputElement).value);
+                      setDraftThreshold(null);
+                      if (next !== settings.confidenceThreshold) {
+                        saveSettings(
+                          { ...settings, confidenceThreshold: next },
+                          `Confidence threshold set to ${(next * 100).toFixed(0)}%`
+                        );
+                      }
+                    }}
+                    className="w-full accent-blue-600 cursor-pointer"
                   />
                 </div>
               </div>
@@ -454,8 +557,12 @@ export function AiAssistantPage() {
                   </div>
                   <Switch
                     checked={settings.autoTranslate}
+                    aria-label="Enable auto-translate foreign messages"
                     onCheckedChange={(autoTranslate) =>
-                      updateSettings.mutate({ ...settings, autoTranslate })
+                      saveSettings(
+                        { ...settings, autoTranslate },
+                        `Auto-translate ${autoTranslate ? 'enabled' : 'disabled'}`
+                      )
                     }
                   />
                 </div>
@@ -466,14 +573,19 @@ export function AiAssistantPage() {
                   <Select
                     value={settings.targetLanguage}
                     onChange={(e) =>
-                      updateSettings.mutate({ ...settings, targetLanguage: e.target.value })
+                      saveSettings(
+                        { ...settings, targetLanguage: e.target.value },
+                        `Target language set to ${e.target.value}`
+                      )
                     }
                   >
                     <option value="English">English</option>
+                    <option value="Bengali">Bengali</option>
                     <option value="Spanish">Spanish</option>
                     <option value="French">French</option>
                     <option value="German">German</option>
-                    <option value="Bengali">Bengali</option>
+                    <option value="Arabic">Arabic</option>
+                    <option value="Hindi">Hindi</option>
                   </Select>
                 </div>
               </div>
@@ -501,8 +613,12 @@ export function AiAssistantPage() {
                 </div>
                 <Switch
                   checked={settings.autoSummary}
+                  aria-label="Enable automatic conversation summaries"
                   onCheckedChange={(autoSummary) =>
-                    updateSettings.mutate({ ...settings, autoSummary })
+                    saveSettings(
+                      { ...settings, autoSummary },
+                      `Auto summaries ${autoSummary ? 'enabled' : 'disabled'}`
+                    )
                   }
                 />
               </div>
@@ -518,8 +634,12 @@ export function AiAssistantPage() {
                 </div>
                 <Switch
                   checked={settings.sentimentAlerts}
+                  aria-label="Enable real-time sentiment alerts"
                   onCheckedChange={(sentimentAlerts) =>
-                    updateSettings.mutate({ ...settings, sentimentAlerts })
+                    saveSettings(
+                      { ...settings, sentimentAlerts },
+                      `Sentiment alerts ${sentimentAlerts ? 'enabled' : 'disabled'}`
+                    )
                   }
                 />
               </div>
@@ -535,8 +655,12 @@ export function AiAssistantPage() {
                 </div>
                 <Switch
                   checked={settings.intentDetection}
+                  aria-label="Enable intent detection tagging"
                   onCheckedChange={(intentDetection) =>
-                    updateSettings.mutate({ ...settings, intentDetection })
+                    saveSettings(
+                      { ...settings, intentDetection },
+                      `Intent detection ${intentDetection ? 'enabled' : 'disabled'}`
+                    )
                   }
                 />
               </div>
@@ -553,8 +677,12 @@ export function AiAssistantPage() {
                   </div>
                   <Switch
                     checked={settings.humanHandoffEnabled}
+                    aria-label="Enable smart human handoff"
                     onCheckedChange={(humanHandoffEnabled) =>
-                      updateSettings.mutate({ ...settings, humanHandoffEnabled })
+                      saveSettings(
+                        { ...settings, humanHandoffEnabled },
+                        `Smart human handoff ${humanHandoffEnabled ? 'enabled' : 'disabled'}`
+                      )
                     }
                   />
                 </div>
@@ -564,69 +692,81 @@ export function AiAssistantPage() {
                     Escalation Destination Team
                   </label>
                   <Select
-                    value={settings.handoffTeam}
+                    value={effectiveHandoffTeam}
                     onChange={(e) =>
-                      updateSettings.mutate({ ...settings, handoffTeam: e.target.value })
+                      saveSettings(
+                        { ...settings, handoffTeam: e.target.value },
+                        `Escalation team set to ${e.target.value}`
+                      )
                     }
                   >
-                    {teams.map((t) => (
-                      <option key={t.id} value={t.name}>
-                        {t.name}
+                    {teamOptions.map((teamName) => (
+                      <option key={teamName} value={teamName}>
+                        {teamName}
                       </option>
                     ))}
                   </Select>
+                  {teams.length === 0 && (
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      Using the default queue. Create custom teams under Agents & Teams to add more options.
+                    </p>
+                  )}
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                     Handoff Trigger Keywords
                   </label>
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {settings.handoffKeywords.map((kw) => (
-                      <span
-                        key={kw}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                      >
-                        {kw}
-                        <button
-                          type="button"
-                          aria-label={`Remove keyword ${kw}`}
-                          onClick={() =>
-                            updateSettings.mutate({
-                              ...settings,
-                              handoffKeywords: settings.handoffKeywords.filter((k) => k !== kw),
-                            })
-                          }
-                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                  {settings.handoffKeywords.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {settings.handoffKeywords.map((kw) => (
+                        <span
+                          key={kw}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                         >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
+                          {kw}
+                          <button
+                            type="button"
+                            aria-label={`Remove keyword ${kw}`}
+                            onClick={() =>
+                              saveSettings(
+                                {
+                                  ...settings,
+                                  handoffKeywords: settings.handoffKeywords.filter((k) => k !== kw),
+                                },
+                                `Removed keyword "${kw}"`
+                              )
+                            }
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      No trigger keywords added yet. Add phrases like &ldquo;refund&rdquo;, &ldquo;chargeback&rdquo;, or &ldquo;human agent&rdquo;.
+                    </p>
+                  )}
                   <div className="flex gap-2">
                     <Input
                       className="h-8 text-xs"
                       placeholder="Add escalation phrase (e.g. chargeback)..."
                       value={newKeyword}
                       onChange={(e) => setNewKeyword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addHandoffKeyword();
+                        }
+                      }}
                     />
                     <Button
                       size="sm"
                       variant="outline"
                       disabled={!newKeyword.trim()}
-                      onClick={() => {
-                        const cleaned = newKeyword.trim().toLowerCase();
-                        if (!cleaned || settings.handoffKeywords.includes(cleaned)) {
-                          setNewKeyword('');
-                          return;
-                        }
-                        updateSettings.mutate({
-                          ...settings,
-                          handoffKeywords: [...settings.handoffKeywords, cleaned],
-                        });
-                        setNewKeyword('');
-                      }}
+                      onClick={addHandoffKeyword}
                     >
                       Add
                     </Button>

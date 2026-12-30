@@ -12,6 +12,9 @@ import {
   AiBrainEntry,
   AiBrainEntryKind,
   AiKnowledgeItem,
+  AiProviderConfigPublic,
+  AiProviderKind,
+  AiProviderPreset,
   AiSettings,
   AiUsageMetrics,
   AiUserProfile,
@@ -951,6 +954,55 @@ export const aiApi = {
     httpClient
       .delete(`/ai/brain/users/${encodeURIComponent(contactId)}`)
       .then(() => undefined),
+  getProviders: () =>
+    httpClient
+      .get<{
+        providers: AiProviderConfigPublic[];
+        presets: AiProviderPreset[];
+        serverDefaultGeminiConfigured: boolean;
+      }>('/ai/providers')
+      .then((r) => r.data),
+  createProvider: (payload: {
+    label: string;
+    provider: AiProviderKind;
+    model: string;
+    baseUrl?: string;
+    apiKey?: string;
+    enabled: boolean;
+    priority: number;
+    isFreeTier: boolean;
+  }) => httpClient.post<AiProviderConfigPublic>('/ai/providers', payload).then((r) => r.data),
+  updateProvider: (payload: {
+    id: string;
+    label?: string;
+    provider?: AiProviderKind;
+    model?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    enabled?: boolean;
+    priority?: number;
+    isFreeTier?: boolean;
+  }) => {
+    const { id, ...patch } = payload;
+    return httpClient
+      .patch<AiProviderConfigPublic>(`/ai/providers/${encodeURIComponent(id)}`, patch)
+      .then((r) => r.data);
+  },
+  deleteProvider: (id: string) =>
+    httpClient.delete(`/ai/providers/${encodeURIComponent(id)}`).then(() => undefined),
+  testProvider: (id: string) =>
+    httpClient
+      .post<{
+        ok: boolean;
+        latencyMs: number;
+        model: string;
+        provider: AiProviderKind;
+        message: string;
+        error?: string;
+        providerConfig: AiProviderConfigPublic | null;
+      }>(`/ai/providers/${encodeURIComponent(id)}/test`, {}, { timeout: 35000 })
+      .then((r) => r.data),
 };
 
 export const billingApi = {

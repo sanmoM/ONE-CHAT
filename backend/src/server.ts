@@ -4,6 +4,8 @@ import path from 'node:path';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import helmet from 'helmet';
 import { Server as SocketIOServer } from 'socket.io';
 import {
   connectMongoDB,
@@ -60,11 +62,45 @@ export function createBackendApp() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Baseline security headers
+  // Security headers via Helmet (CSP, HSTS in production, MIME-sniff protection, referrer policy)
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: true,
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          connectSrc: [
+            "'self'",
+            'https:',
+            'wss:',
+            ...(!IS_PROD ? ['http:', 'ws:'] : []),
+          ],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          frameAncestors: [
+            "'self'",
+            ...(!IS_PROD ? ['https://*.google.com', 'https://*.run.app'] : []),
+          ],
+          upgradeInsecureRequests: IS_PROD ? [] : null,
+        },
+      },
+      hsts: IS_PROD
+        ? { maxAge: 31536000, includeSubDomains: true, preload: false }
+        : false,
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      crossOriginEmbedderPolicy: false,
+      frameguard: IS_PROD ? { action: 'sameorigin' } : false,
+      noSniff: true,
+      hidePoweredBy: true,
+    })
+  );
   app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
 
@@ -92,6 +128,9 @@ export function createBackendApp() {
             'X-Backend-Origin-Verified',
             'X-Authorized-Origin',
             'X-Strict-Origin-Check',
+            'RateLimit',
+            'RateLimit-Policy',
+            'Retry-After',
           ],
         });
       }
@@ -230,6 +269,85 @@ export function createBackendApp() {
     const payload = buildHealthPayload(req);
     return res.status(dbReady ? 200 : 503).json({ ...payload, ok: dbReady });
   });
+
+  // Tiered API rate limiting (protects against brute-force, scraping, and burst abuse)
+  const parsePositiveInt = (raw: string | undefined, fallback: number): number => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  };
+  const globalWindowMs = parsePositiveInt(process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000);
+  const globalMax = parsePositiveInt(process.env.RATE_LIMIT_MAX, IS_PROD ? 600 : 2000);
+  const authWindowMs = parsePositiveInt(process.env.AUTH_RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000);
+  const authMax = parsePositiveInt(process.env.AUTH_RATE_LIMIT_MAX, IS_PROD ? 30 : 120);
+  const aiMax = parsePositiveInt(process.env.AI_RATE_LIMIT_MAX, IS_PROD ? 40 : 120);
+
+  const apiLimiter = rateLimit({
+    windowMs: globalWindowMs,
+    limit: globalMax,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    skip: (req) => {
+      if (req.method === 'OPTIONS') return true;
+      const cleanPath = (req.originalUrl || req.path || '').split('?')[0];
+      return (
+        cleanPath === '/api/health' ||
+        cleanPath === '/api/v1/health' ||
+        cleanPath === '/api/health/ready' ||
+        cleanPath.startsWith('/api/webhooks/') ||
+        cleanPath === '/api/messenger/webhook' ||
+        cleanPath === '/api/telegram/webhook'
+      );
+    },
+    message: {
+      ok: false,
+      code: 'RATE_LIMIT_EXCEEDED',
+      message: 'Too many requests. Please slow down and try again shortly.',
+    },
+  });
+
+  const authLimiter = rateLimit({
+    windowMs: authWindowMs,
+    limit: authMax,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      ok: false,
+      code: 'AUTH_RATE_LIMIT_EXCEEDED',
+      message: 'Too many authentication attempts. Please wait a few minutes and try again.',
+    },
+  });
+
+  const aiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: aiMax,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      ok: false,
+      code: 'AI_RATE_LIMIT_EXCEEDED',
+      message: 'AI request rate limit reached. Please retry in a minute.',
+    },
+  });
+
+  app.use('/api', apiLimiter);
+  app.use(
+    [
+      '/api/v1/auth/login',
+      '/api/v1/auth/register',
+      '/api/v1/auth/forgot-password',
+      '/api/v1/auth/verify-otp',
+      '/api/v1/auth/reset-password',
+      '/api/v1/auth/2fa',
+    ],
+    authLimiter
+  );
+  app.use(
+    ['/api/v1/ai/sandbox', '/api/v1/ai/conversations', '/api/v1/ai/providers'],
+    (req, res, next) => {
+      if (req.method === 'POST') return aiLimiter(req, res, next);
+      return next();
+    }
+  );
 
   // Core SaaS REST API (/api/v1/*)
   app.use('/api/v1/auth', authRouter);

@@ -565,11 +565,82 @@ export function ChannelsPage() {
     (c) => (c.type === 'whatsapp' || c.type === 'instagram' || c.type === 'facebook') && c.status === 'connected'
   ).length;
 
-  const apiBaseOrigin = SERVER_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '');
-  const activeTunnelOrigin =
-    (ngrokStatus?.active && ngrokStatus.url) || messengerState?.config.publicBaseUrl || '';
-  const effectivePublicOrigin = activeTunnelOrigin || apiBaseOrigin;
-  const isNgrokLive = Boolean(ngrokStatus?.active && ngrokStatus.url);
+  const cleanOriginUrl = (raw?: string | null): string => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return '';
+    // Guard against malformed multi-proto proxy strings like "https,http://example.com"
+    const normalized = trimmed.replace(/^([a-z][a-z0-9+.-]*(?:\s*,\s*[a-z][a-z0-9+.-]*)+):\/\//i, (match, list: string) => {
+      const parts = list.split(',').map((p) => p.trim().toLowerCase()).filter(Boolean);
+      return `${parts.includes('https') ? 'https' : parts[0] || 'https'}://`;
+    });
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      return parsed.origin.replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  };
+
+  const isLocalOrigin = (origin: string): boolean => {
+    if (!origin) return true;
+    try {
+      const host = new URL(origin).hostname.toLowerCase();
+      return (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host === '[::1]' ||
+        host === '0.0.0.0' ||
+        host.endsWith('.local')
+      );
+    } catch {
+      return true;
+    }
+  };
+
+  const isPreviewGatedOrigin = (origin: string): boolean => {
+    if (!origin) return false;
+    try {
+      const host = new URL(origin).hostname.toLowerCase();
+      return /^ais-(dev|pre)-[a-z0-9.-]+\.run\.app$/i.test(host);
+    } catch {
+      return false;
+    }
+  };
+
+  const apiBaseOrigin = cleanOriginUrl(
+    SERVER_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+  );
+  const ngrokOrigin = ngrokStatus?.active ? cleanOriginUrl(ngrokStatus.url) : '';
+  const serverPublicOrigin = cleanOriginUrl(messengerState?.config.publicBaseUrl);
+  const effectivePublicOrigin =
+    ngrokOrigin ||
+    (serverPublicOrigin && !isLocalOrigin(serverPublicOrigin) ? serverPublicOrigin : '') ||
+    (apiBaseOrigin && !isLocalOrigin(apiBaseOrigin) ? apiBaseOrigin : '') ||
+    serverPublicOrigin ||
+    apiBaseOrigin;
+  const isNgrokLive = Boolean(ngrokOrigin || messengerState?.config.publicOriginSource === 'ngrok');
+  const isPreviewGated =
+    !isNgrokLive &&
+    (Boolean(messengerState?.config.isPreviewGated) ||
+      isPreviewGatedOrigin(effectivePublicOrigin));
+  const isLiveHttpsDomain =
+    !isNgrokLive &&
+    !isPreviewGated &&
+    (Boolean(messengerState?.config.isPublicHttps) ||
+      (effectivePublicOrigin.startsWith('https://') && !isLocalOrigin(effectivePublicOrigin)));
+  const webhookOriginBadge = isNgrokLive
+    ? ' · Live ngrok HTTPS (Meta Ready)'
+    : isPreviewGated
+      ? ' · Private Preview (Start ngrok for Meta)'
+      : isLiveHttpsDomain
+        ? ' · Live domain HTTPS'
+        : ' · Local fallback';
+  const isVerifyTokenUnsaved = Boolean(
+    msVerifyToken.trim() &&
+      msVerifyToken.trim() !== (messengerState?.config.verifyToken || '').trim()
+  );
   const liveMessengerCallbackUrl = effectivePublicOrigin
     ? `${effectivePublicOrigin}/api/webhooks/messenger`
     : '/api/webhooks/messenger';
@@ -1164,7 +1235,13 @@ export function ChannelsPage() {
                 </div>
                 <StatusIndicator
                   tone={isNgrokLive ? 'success' : 'warning'}
-                  label={isNgrokLive ? 'Tunnel Live' : 'Localhost Only'}
+                  label={
+                    isNgrokLive
+                      ? 'Tunnel Live'
+                      : isPreviewGated
+                        ? 'Preview Gated — Start Tunnel'
+                        : 'Localhost Only'
+                  }
                 />
               </div>
 
@@ -1251,7 +1328,7 @@ export function ChannelsPage() {
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Meta Webhook Callback URL (Paste in Meta for Developers)
-                    {isNgrokLive ? ' · Live ngrok HTTPS' : ' · Local fallback'}
+                    {webhookOriginBadge}
                   </span>
                   <button
                     type="button"
@@ -1272,6 +1349,22 @@ export function ChannelsPage() {
                 <code className="block rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs text-slate-800 dark:text-slate-200 break-all">
                   {liveMessengerCallbackUrl}
                 </code>
+                {isPreviewGated && (
+                  <div className="mt-2 rounded-md border border-amber-200 bg-amber-50/80 dark:border-amber-900/60 dark:bg-amber-950/30 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      Meta cannot verify private preview URLs directly (HTTP 302 login gate)
+                    </p>
+                    <p className="leading-relaxed">
+                      To test real Meta webhooks from here, paste your free{' '}
+                      <strong className="font-semibold">ngrok authtoken</strong> in the tunnel panel above and click{' '}
+                      <strong className="font-semibold">Start Tunnel</strong> — your Callback URL will switch to a public{' '}
+                      <code className="font-mono">https://*.ngrok-free.app</code> URL automatically. Keep{' '}
+                      <strong className="font-semibold">Attach a client certificate</strong> turned{' '}
+                      <strong className="font-semibold">OFF</strong> in Meta for Developers.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -1280,20 +1373,33 @@ export function ChannelsPage() {
                     Verify Token (hub.verify_token)
                   </label>
                   <div className="flex items-center gap-3">
-                    {!messengerState?.config.verifyTokenFromEnv && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const bytes = new Uint8Array(12);
-                          crypto.getRandomValues(bytes);
-                          const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-                          setMsVerifyToken(token);
-                        }}
-                        className="text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
-                      >
-                        Regenerate
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      disabled={saveMessengerConfig.isPending}
+                      onClick={async () => {
+                        const bytes = new Uint8Array(12);
+                        crypto.getRandomValues(bytes);
+                        const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+                        setMsVerifyToken(token);
+                        try {
+                          await saveMessengerConfig.mutateAsync({ verifyToken: token });
+                          pushToast({
+                            title: 'Verify Token regenerated & saved',
+                            description: 'Ready to paste into Meta for Developers.',
+                            variant: 'success',
+                          });
+                        } catch (err) {
+                          pushToast({
+                            title: 'Could not save new Verify Token',
+                            description: err instanceof Error ? err.message : 'Click Save Messenger Config to retry.',
+                            variant: 'error',
+                          });
+                        }
+                      }}
+                      className="text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {saveMessengerConfig.isPending ? 'Saving...' : 'Regenerate & Save'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => copyText('ms-vt', msVerifyToken, 'Verify Token')}
@@ -1314,13 +1420,18 @@ export function ChannelsPage() {
                 <Input
                   className="font-mono text-xs"
                   value={msVerifyToken}
-                  disabled={messengerState?.config.verifyTokenFromEnv}
                   onChange={(e) => setMsVerifyToken(e.target.value)}
                   placeholder="Enter verify token to match Meta Developer Console"
                 />
-                {messengerState?.config.verifyTokenFromEnv && (
+                {isVerifyTokenUnsaved ? (
+                  <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                    Unsaved change — click Save Messenger Config before clicking Verify and save in Meta.
+                  </p>
+                ) : (
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Controlled by server environment variable MESSENGER_VERIFY_TOKEN.
+                    {messengerState?.config.verifyTokenFromEnv
+                      ? 'Using default from MESSENGER_VERIFY_TOKEN. Click Regenerate & Save or edit to use a custom workspace token.'
+                      : 'Saved on server for this workspace. Paste this exact token into Meta for Developers.'}
                   </p>
                 )}
               </div>
@@ -1456,6 +1567,19 @@ export function ChannelsPage() {
                 />
               </div>
             </div>
+
+            {messengerState?.config.profilePicAccessBlocked && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/80 dark:border-amber-900/60 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold">Customer profile photos are blocked by Meta permissions</p>
+                  <p className="text-[11px] leading-relaxed">
+                    {messengerState.config.profilePicAccessHint ||
+                      'Enable Business Asset User Profile Access and pages_read_engagement on your Meta App, ensure the app is approved/Live for regular users, regenerate your Page Access Token, and click Sync Now.'}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {msTestBanner && (
               <div
@@ -2227,7 +2351,7 @@ export function ChannelsPage() {
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                     Shared Meta Graph Webhook Callback URL
-                    {isNgrokLive ? ' · Live ngrok HTTPS' : ' · Local fallback'}
+                    {webhookOriginBadge}
                   </span>
                   <button
                     type="button"

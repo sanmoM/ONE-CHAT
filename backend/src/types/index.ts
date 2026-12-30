@@ -251,6 +251,51 @@ export interface AiSettings {
   collectLeadInfo?: boolean;
 }
 
+export type AiProviderKind =
+  | 'gemini'
+  | 'groq'
+  | 'openrouter'
+  | 'mistral'
+  | 'together'
+  | 'deepseek'
+  | 'huggingface'
+  | 'custom_openai';
+
+export interface AiProviderPreset {
+  provider: AiProviderKind;
+  name: string;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  suggestedModels: string[];
+  isFreeTier: boolean;
+  requiresBaseUrl: boolean;
+  description: string;
+}
+
+export interface AiProviderConfigPublic {
+  id: string;
+  label: string;
+  provider: AiProviderKind;
+  model: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  enabled: boolean;
+  priority: number;
+  isFreeTier: boolean;
+  lastStatus: 'idle' | 'ok' | 'error';
+  lastError: string;
+  lastUsedAt: string;
+  successCount: number;
+  errorCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiProviderConfigInternal extends AiProviderConfigPublic {
+  apiKeyEncrypted: string;
+}
+
 export interface AiUsageMetrics {
   creditsUsed: number;
   creditsLimit: number;

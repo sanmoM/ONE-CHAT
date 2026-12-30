@@ -8,6 +8,10 @@ import { getPublicNgrokUrl } from '../services/ngrokTunnel';
 import { maybeTriggerAutoAiReply } from '../services/aiReplyRunner';
 import { dataStore, StoredTelegramConfig } from '../store/dataStore';
 import { maskSecret, timingSafeStringEqual } from '../utils/crypto';
+import {
+  resolveWebhookPublicOrigin,
+  type ResolvedWebhookOrigin,
+} from '../utils/publicOrigin';
 
 const BOT_TOKEN_REGEX = /^\d{5,15}:[A-Za-z0-9_-]{20,100}$/;
 const FILE_ID_REGEX = /^[A-Za-z0-9_-]{6,220}$/;
@@ -95,7 +99,20 @@ function buildTelegramChannelAccount(cfg: StoredTelegramConfig, reqOrigin?: stri
   };
 }
 
-async function getTelegramSnapshot(workspaceId: string, reqOrigin?: string) {
+async function getTelegramSnapshot(
+  workspaceId: string,
+  originInfo?: ResolvedWebhookOrigin | string
+) {
+  const resolved: ResolvedWebhookOrigin =
+    typeof originInfo === 'string'
+      ? {
+          origin: originInfo,
+          source: getPublicNgrokUrl() ? 'ngrok' : 'request',
+          isPublicHttps: originInfo.startsWith('https://'),
+        }
+      : originInfo || { origin: undefined, source: 'local', isPublicHttps: false };
+  const reqOrigin = resolved.origin;
+
   const [cfg, events, conversations, contacts] = await Promise.all([
     dataStore.getTelegramConfig(workspaceId),
     dataStore.listTelegramWebhookLogs(workspaceId),
@@ -105,13 +122,20 @@ async function getTelegramSnapshot(workspaceId: string, reqOrigin?: string) {
 
   const activeToken = getActiveBotToken(cfg);
   const activeUsername = getActiveBotUsername(cfg);
-  const activeSecret = getActiveWebhookSecret(cfg);
+  let activeSecret = getActiveWebhookSecret(cfg);
+  if (!activeSecret) {
+    activeSecret = crypto.randomBytes(16).toString('hex');
+    await dataStore.updateTelegramConfig(workspaceId, { webhookSecret: activeSecret });
+  }
 
   return {
     channel: buildTelegramChannelAccount(cfg, reqOrigin),
     config: {
       callbackPath: '/api/webhooks/telegram',
       publicBaseUrl: reqOrigin || null,
+      publicOriginSource: resolved.source,
+      isPublicHttps: resolved.isPublicHttps,
+      isPreviewGated: Boolean(resolved.isPreviewGated),
       botUsername: activeUsername,
       botDisplayName: cfg.botDisplayName,
       botId: cfg.botId,
@@ -911,11 +935,8 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
     if (!cfg.disconnected && getActiveBotToken(cfg)) {
       await runDedupedSync(workspaceId, { manual: false, minIntervalMs: 3000 }).catch(() => {});
     }
-    const host = req.header('x-forwarded-host') || req.header('host');
-    const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
-    const origin = host ? `${proto}://${host}` : undefined;
-    const effectiveOrigin = getPublicNgrokUrl() || origin;
-    return res.json(await getTelegramSnapshot(workspaceId, effectiveOrigin));
+    const resolvedOrigin = resolveWebhookPublicOrigin(req);
+    return res.json(await getTelegramSnapshot(workspaceId, resolvedOrigin));
   });
 
   app.put(
@@ -982,11 +1003,8 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
         timestamp: new Date().toISOString(),
       });
 
-      const host = req.header('x-forwarded-host') || req.header('host');
-      const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
-      const origin = host ? `${proto}://${host}` : undefined;
-      const effectiveOrigin = getPublicNgrokUrl() || origin;
-      return res.json(await getTelegramSnapshot(workspaceId, effectiveOrigin));
+      const resolvedOrigin = resolveWebhookPublicOrigin(req);
+      return res.json(await getTelegramSnapshot(workspaceId, resolvedOrigin));
     }
   );
 
@@ -1007,11 +1025,8 @@ export function registerTelegramRoutes(app: Express, io: SocketIOServer) {
       const result =
         (await runDedupedSync(workspaceId, { manual: true, minIntervalMs: 0 })) ||
         (await syncTelegramBot(workspaceId, io, { manual: true }));
-      const host = req.header('x-forwarded-host') || req.header('host');
-      const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
-      const origin = host ? `${proto}://${host}` : undefined;
-      const effectiveOrigin = getPublicNgrokUrl() || origin;
-      const state = await getTelegramSnapshot(workspaceId, effectiveOrigin);
+      const resolvedOrigin = resolveWebhookPublicOrigin(req);
+      const state = await getTelegramSnapshot(workspaceId, resolvedOrigin);
       return res.status(result.ok ? 200 : 400).json({ ...result, state });
     }
   );

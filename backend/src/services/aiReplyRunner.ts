@@ -115,10 +115,30 @@ export async function dispatchAiReplyToConversation(params: {
         lowerText.includes(kw.toLowerCase())
       );
       if (matchedKeyword) {
+        const targetTeam = aiBundle.settings.handoffTeam?.trim() || 'Customer Operations';
+        const nextTags = Array.from(new Set([...(conv.tags || []), 'human-handoff']));
+        await dataStore.updateConversationAiMeta(workspaceId, conv.id, {
+          assignedTeam: targetTeam,
+          priority: 'urgent',
+          status: 'open',
+          tags: nextTags,
+        });
+        await dataStore.addConversationMessage(workspaceId, conv.id, {
+          senderType: 'system',
+          senderName: 'RelayDesk AI',
+          content: `[AI Handoff] Auto-reply paused and routed to ${targetTeam} because customer mentioned "${matchedKeyword}".`,
+          isInternalNote: true,
+        });
+        autoRepliedMessageIds.add(targetMsg.id);
+        io.to(`workspace:${workspaceId}`).emit('conversation:updated', { conversationId: conv.id });
+        io.to(`workspace:${workspaceId}`).emit('notification:new', {
+          title: `Human handoff → ${targetTeam}`,
+          body: `Keyword "${matchedKeyword}" detected from ${contactName}.`,
+        });
         return {
           ok: false,
           statusCode: 200,
-          error: `Skipped auto-reply due to human handoff keyword "${matchedKeyword}".`,
+          error: `Routed to ${targetTeam} due to human handoff keyword "${matchedKeyword}".`,
         };
       }
     }
@@ -130,6 +150,11 @@ export async function dispatchAiReplyToConversation(params: {
   let orderUpdated: EcommerceOrder | undefined;
   let cancelPrompt: { orderId: string; orderNumber: string; isBengali: boolean } | undefined;
   let mediaAttachment: Message['attachment'] | undefined;
+  let aiConfidence: number | undefined;
+  let aiSentiment: 'Positive' | 'Neutral' | 'Negative' | undefined;
+  let aiIntent: string | undefined;
+  let aiTranslatedText: string | undefined;
+  let aiSummaryText: string | undefined;
   try {
     const gen = await generateConversationAiReplyWithLeadCapture({
       workspaceId,
@@ -145,10 +170,126 @@ export async function dispatchAiReplyToConversation(params: {
     orderUpdated = gen.orderUpdated;
     cancelPrompt = gen.cancelPrompt;
     mediaAttachment = gen.mediaAttachment;
+    aiConfidence = gen.confidence;
+    aiSentiment = gen.sentiment;
+    aiIntent = gen.intent;
+    aiTranslatedText = gen.translatedCustomerText;
+    aiSummaryText = gen.conversationSummary;
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to generate AI reply.';
     return { ok: false, statusCode: 502, error: message };
   }
+
+  // Apply AI Intelligence settings: Auto-Translate, Sentiment Alerts, Intent Tagging, Auto-Summary
+  const metaPatch: Partial<Pick<Conversation, 'assignedTeam' | 'priority' | 'status' | 'sentiment' | 'tags'>> = {};
+  const tagSet = new Set<string>(conv.tags || []);
+  let aiMetaChanged = false;
+
+  if (
+    aiBundle.settings.autoTranslate &&
+    aiTranslatedText &&
+    targetMsg &&
+    targetMsg.senderType === 'customer' &&
+    aiTranslatedText.trim().toLowerCase() !== (targetMsg.content || '').trim().toLowerCase()
+  ) {
+    const savedTrans = await dataStore.setMessageTranslation(
+      workspaceId,
+      conv.id,
+      targetMsg.id,
+      aiTranslatedText
+    );
+    if (savedTrans) aiMetaChanged = true;
+  }
+
+  if (aiBundle.settings.sentimentAlerts && aiSentiment) {
+    if (conv.sentiment !== aiSentiment) {
+      metaPatch.sentiment = aiSentiment;
+      aiMetaChanged = true;
+    }
+    if (aiSentiment === 'Negative') {
+      if (!tagSet.has('sentiment-alert')) {
+        tagSet.add('sentiment-alert');
+        metaPatch.tags = Array.from(tagSet);
+        aiMetaChanged = true;
+      }
+      if (conv.priority === 'low' || conv.priority === 'normal') {
+        metaPatch.priority = 'high';
+        aiMetaChanged = true;
+      }
+      io.to(`workspace:${workspaceId}`).emit('notification:new', {
+        title: 'Negative sentiment alert',
+        body: `${contactName} sounds frustrated or urgent in ${conv.channel}.`,
+      });
+    }
+  }
+
+  if (aiBundle.settings.intentDetection && aiIntent) {
+    await dataStore.recordAiIntent(workspaceId, aiIntent);
+    const intentTag = `intent:${aiIntent.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+    if (intentTag.length > 7 && !tagSet.has(intentTag)) {
+      tagSet.add(intentTag);
+      metaPatch.tags = Array.from(tagSet);
+      aiMetaChanged = true;
+    }
+  }
+
+  if (Object.keys(metaPatch).length > 0) {
+    await dataStore.updateConversationAiMeta(workspaceId, conv.id, metaPatch);
+  }
+
+  if (aiBundle.settings.autoSummary && publicMessages.length > 6 && aiSummaryText) {
+    const recentInternalNotes = conv.messages.slice(-6).filter((m) => m.isInternalNote);
+    const alreadySummarizedRecently = recentInternalNotes.some((m) =>
+      m.content.startsWith('[AI Summary]')
+    );
+    if (!alreadySummarizedRecently) {
+      await dataStore.addConversationMessage(workspaceId, conv.id, {
+        senderType: 'system',
+        senderName: 'RelayDesk AI',
+        content: `[AI Summary] ${aiSummaryText}`,
+        isInternalNote: true,
+      });
+      await dataStore.recordAiUsage(workspaceId, { kind: 'summary' });
+      aiMetaChanged = true;
+    }
+  }
+
+  // Enforce Auto-Reply Confidence Threshold before dispatching autonomous replies
+  if (
+    isAutoReply &&
+    aiBundle.settings.humanHandoffEnabled &&
+    typeof aiConfidence === 'number' &&
+    aiConfidence < aiBundle.settings.confidenceThreshold
+  ) {
+    const targetTeam = aiBundle.settings.handoffTeam?.trim() || 'Customer Operations';
+    tagSet.add('low-confidence');
+    tagSet.add('human-handoff');
+    await dataStore.updateConversationAiMeta(workspaceId, conv.id, {
+      assignedTeam: targetTeam,
+      priority: conv.priority === 'low' || conv.priority === 'normal' ? 'high' : conv.priority,
+      tags: Array.from(tagSet),
+    });
+    await dataStore.addConversationMessage(workspaceId, conv.id, {
+      senderType: 'system',
+      senderName: 'RelayDesk AI',
+      content: `[AI Handoff] Auto-reply paused (confidence ${Math.round(aiConfidence * 100)}% < ${Math.round(aiBundle.settings.confidenceThreshold * 100)}% threshold) and routed to ${targetTeam}.`,
+      isInternalNote: true,
+    });
+    if (targetMsg) {
+      autoRepliedMessageIds.add(targetMsg.id);
+    }
+    io.to(`workspace:${workspaceId}`).emit('conversation:updated', { conversationId: conv.id });
+    io.to(`workspace:${workspaceId}`).emit('notification:new', {
+      title: `Low-confidence handoff → ${targetTeam}`,
+      body: `${contactName} needs human review (${Math.round(aiConfidence * 100)}% confidence).`,
+    });
+    return {
+      ok: false,
+      statusCode: 200,
+      error: `Paused auto-reply (${Math.round(aiConfidence * 100)}% < ${Math.round(aiBundle.settings.confidenceThreshold * 100)}% threshold) and routed to ${targetTeam}.`,
+    };
+  }
+
   if (leadUpdated) {
     io.to(`workspace:${workspaceId}`).emit('ai:updated', { kind: 'brain' });
   }

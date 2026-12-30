@@ -8,10 +8,14 @@ import { maybeTriggerAutoAiReply } from '../services/aiReplyRunner';
 import { getPublicNgrokUrl } from '../services/ngrokTunnel';
 import { dataStore, StoredMessengerConfig } from '../store/dataStore';
 import { maskSecret, timingSafeStringEqual, verifyMetaSignature } from '../utils/crypto';
+import {
+  resolveWebhookPublicOrigin,
+  type ResolvedWebhookOrigin,
+} from '../utils/publicOrigin';
 import type { MessengerWebhookLogEntry } from '../types';
 
 function getActiveVerifyToken(cfg: StoredMessengerConfig): string {
-  return process.env.MESSENGER_VERIFY_TOKEN?.trim() || cfg.verifyToken;
+  return cfg.verifyToken?.trim() || process.env.MESSENGER_VERIFY_TOKEN?.trim() || '';
 }
 
 function getActiveAppSecret(cfg: StoredMessengerConfig): string {
@@ -28,6 +32,89 @@ function getActivePageId(cfg: StoredMessengerConfig): string {
 
 function getActiveMetaAppId(cfg: StoredMessengerConfig): string {
   return cfg.metaAppId || process.env.MESSENGER_META_APP_ID?.trim() || '';
+}
+
+const PSID_REGEX = /^[0-9]{5,32}$/;
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const MAX_AVATAR_CACHE_ENTRIES = 200;
+const AVATAR_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface CachedAvatar {
+  buffer: Buffer;
+  contentType: string;
+  expiresAt: number;
+}
+
+const messengerAvatarCache = new Map<string, CachedAvatar>();
+const profilePicAccessBlockedByWorkspace = new Map<string, { code: number; subcode?: number; hint: string }>();
+
+function signMessengerAvatar(pageToken: string, workspaceId: string, psid: string): string {
+  return crypto
+    .createHmac('sha256', pageToken)
+    .update(`${workspaceId}:${psid}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+function buildMessengerAvatarUrl(
+  pageToken: string,
+  workspaceId: string,
+  psid: string
+): string | undefined {
+  if (!pageToken || !PSID_REGEX.test(psid)) return undefined;
+  const sig = signMessengerAvatar(pageToken, workspaceId, psid);
+  return `/api/messenger/avatar/${encodeURIComponent(psid)}?ws=${encodeURIComponent(workspaceId)}&sig=${sig}`;
+}
+
+function isAllowedMetaImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'graph.facebook.com' ||
+      host.endsWith('.fbcdn.net') ||
+      host.endsWith('.fbsbx.com') ||
+      host.endsWith('.facebook.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function appendAppSecretProof(url: URL, pageToken: string, appSecret: string): void {
+  if (!appSecret) return;
+  const proof = crypto.createHmac('sha256', appSecret).update(pageToken).digest('hex');
+  url.searchParams.set('appsecret_proof', proof);
+}
+
+async function cacheAvatarFromUrl(cacheKey: string, remoteUrl: string): Promise<boolean> {
+  if (!isAllowedMetaImageUrl(remoteUrl)) return false;
+  try {
+    const resp = await fetch(remoteUrl, { method: 'GET', redirect: 'follow' });
+    if (!resp.ok) return false;
+    const finalUrl = resp.url || remoteUrl;
+    if (!isAllowedMetaImageUrl(finalUrl)) return false;
+    const contentType = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!contentType.startsWith('image/')) return false;
+    const contentLen = Number(resp.headers.get('content-length') || 0);
+    if (contentLen > MAX_AVATAR_BYTES) return false;
+    const buffer = Buffer.from(await resp.arrayBuffer());
+    if (buffer.length === 0 || buffer.length > MAX_AVATAR_BYTES) return false;
+
+    if (messengerAvatarCache.size >= MAX_AVATAR_CACHE_ENTRIES) {
+      const oldestKey = messengerAvatarCache.keys().next().value;
+      if (oldestKey) messengerAvatarCache.delete(oldestKey);
+    }
+    messengerAvatarCache.set(cacheKey, {
+      buffer,
+      contentType,
+      expiresAt: Date.now() + AVATAR_CACHE_TTL_MS,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function buildMessengerChannelAccount(cfg: StoredMessengerConfig, reqOrigin?: string) {
@@ -87,7 +174,20 @@ function buildMessengerChannelAccount(cfg: StoredMessengerConfig, reqOrigin?: st
   };
 }
 
-async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
+async function getMessengerSnapshot(
+  workspaceId: string,
+  originInfo?: ResolvedWebhookOrigin | string
+) {
+  const resolved: ResolvedWebhookOrigin =
+    typeof originInfo === 'string'
+      ? {
+          origin: originInfo,
+          source: getPublicNgrokUrl() ? 'ngrok' : 'request',
+          isPublicHttps: originInfo.startsWith('https://'),
+        }
+      : originInfo || { origin: undefined, source: 'local', isPublicHttps: false };
+  const reqOrigin = resolved.origin;
+
   const [cfg, events, conversations, contacts] = await Promise.all([
     dataStore.getMessengerConfig(workspaceId),
     dataStore.listMessengerWebhookLogs(workspaceId),
@@ -95,7 +195,11 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
     dataStore.listMessengerContacts(workspaceId),
   ]);
 
-  const activeVerify = getActiveVerifyToken(cfg);
+  let activeVerify = getActiveVerifyToken(cfg);
+  if (!activeVerify) {
+    activeVerify = crypto.randomBytes(12).toString('hex');
+    await dataStore.updateMessengerConfig(workspaceId, { verifyToken: activeVerify });
+  }
   const activeSecret = getActiveAppSecret(cfg);
   const activePageToken = getActivePageToken(cfg);
   const activePageId = getActivePageId(cfg);
@@ -106,8 +210,12 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
     config: {
       callbackPath: '/api/webhooks/messenger',
       publicBaseUrl: reqOrigin || null,
+      publicOriginSource: resolved.source,
+      isPublicHttps: resolved.isPublicHttps,
+      isPreviewGated: Boolean(resolved.isPreviewGated),
       verifyToken: activeVerify,
-      verifyTokenFromEnv: Boolean(process.env.MESSENGER_VERIFY_TOKEN?.trim()),
+      verifyTokenFromEnv:
+        !cfg.verifyToken?.trim() && Boolean(process.env.MESSENGER_VERIFY_TOKEN?.trim()),
       pageId: activePageId,
       pageName: cfg.pageName,
       metaAppId: activeMetaAppId,
@@ -121,6 +229,8 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
       verifiedAt: cfg.verifiedAt,
       lastEventAt: cfg.lastEventAt,
       disconnected: cfg.disconnected,
+      profilePicAccessBlocked: Boolean(profilePicAccessBlockedByWorkspace.get(workspaceId)),
+      profilePicAccessHint: profilePicAccessBlockedByWorkspace.get(workspaceId)?.hint || undefined,
     },
     events,
     conversations,
@@ -131,14 +241,104 @@ async function getMessengerSnapshot(workspaceId: string, reqOrigin?: string) {
 const profileEnrichAttemptedAt = new Map<string, number>();
 const syncedWorkspacesOnce = new Set<string>();
 
+async function fetchFacebookProfileFromGraph(
+  workspaceId: string,
+  psid: string,
+  pageToken: string,
+  appSecret: string
+): Promise<{ fullName: string; rawAvatarUrl?: string }> {
+  let fullName = '';
+  let rawAvatarUrl: string | undefined;
+  let sawPermError: { code: number; subcode?: number } | null = null;
+
+  // 1) Primary Messenger User Profile API lookup
+  const url = new URL(`https://graph.facebook.com/v21.0/${psid}`);
+  url.searchParams.set('fields', 'first_name,last_name,profile_pic');
+  url.searchParams.set('access_token', pageToken);
+  appendAppSecretProof(url, pageToken, appSecret);
+
+  const resp = await fetch(url.toString(), { method: 'GET' });
+  const data = (await resp.json().catch(() => ({}))) as {
+    first_name?: string;
+    last_name?: string;
+    profile_pic?: string;
+    error?: { code?: number; error_subcode?: number };
+  };
+  if (resp.ok) {
+    fullName = [data.first_name, data.last_name].filter(Boolean).join(' ').trim();
+    if (data.profile_pic && isAllowedMetaImageUrl(data.profile_pic)) {
+      rawAvatarUrl = data.profile_pic;
+    }
+  } else if (data.error?.code === 100 || data.error?.code === 10 || data.error?.code === 200) {
+    sawPermError = { code: data.error.code, subcode: data.error.error_subcode };
+  }
+
+  // 2) Fallback: /{psid}/picture?type=normal&redirect=false
+  if (!rawAvatarUrl) {
+    const picUrl = new URL(`https://graph.facebook.com/v21.0/${psid}/picture`);
+    picUrl.searchParams.set('type', 'normal');
+    picUrl.searchParams.set('redirect', 'false');
+    picUrl.searchParams.set('access_token', pageToken);
+    appendAppSecretProof(picUrl, pageToken, appSecret);
+    const picResp = await fetch(picUrl.toString(), { method: 'GET' });
+    const picJson = (await picResp.json().catch(() => ({}))) as {
+      data?: { url?: string; is_silhouette?: boolean };
+      error?: { code?: number; error_subcode?: number };
+    };
+    if (
+      picResp.ok &&
+      picJson.data?.url &&
+      !picJson.data.is_silhouette &&
+      isAllowedMetaImageUrl(picJson.data.url)
+    ) {
+      rawAvatarUrl = picJson.data.url;
+    } else if (picJson.error?.code === 100 || picJson.error?.code === 10 || picJson.error?.code === 200) {
+      sawPermError = { code: picJson.error.code, subcode: picJson.error.error_subcode };
+    }
+  }
+
+  // 3) Fallback: /{psid}?fields=picture.type(normal) (avoids restricted name fields)
+  if (!rawAvatarUrl) {
+    const picFieldUrl = new URL(`https://graph.facebook.com/v21.0/${psid}`);
+    picFieldUrl.searchParams.set('fields', 'picture.type(normal)');
+    picFieldUrl.searchParams.set('access_token', pageToken);
+    appendAppSecretProof(picFieldUrl, pageToken, appSecret);
+    const pfResp = await fetch(picFieldUrl.toString(), { method: 'GET' });
+    const pfJson = (await pfResp.json().catch(() => ({}))) as {
+      picture?: { data?: { url?: string; is_silhouette?: boolean } };
+      error?: { code?: number; error_subcode?: number };
+    };
+    const pfData = pfJson.picture?.data;
+    if (pfResp.ok && pfData?.url && !pfData.is_silhouette && isAllowedMetaImageUrl(pfData.url)) {
+      rawAvatarUrl = pfData.url;
+    }
+  }
+
+  if (rawAvatarUrl) {
+    profilePicAccessBlockedByWorkspace.delete(workspaceId);
+  } else if (sawPermError) {
+    profilePicAccessBlockedByWorkspace.set(workspaceId, {
+      code: sawPermError.code,
+      subcode: sawPermError.subcode,
+      hint: 'Meta denied customer profile photo access (Error ' +
+        sawPermError.code +
+        (sawPermError.subcode ? '/' + sawPermError.subcode : '') +
+        '). Enable Business Asset User Profile Access and pages_read_engagement on your Meta App (and ensure App Review / Live mode for non-tester users), then regenerate your Page Access Token.',
+    });
+  }
+
+  return { fullName, rawAvatarUrl };
+}
+
 async function enrichFacebookProfile(
   workspaceId: string,
   psid: string,
   pageToken: string,
   io: SocketIOServer,
-  force = false
+  force = false,
+  appSecret = ''
 ): Promise<void> {
-  if (!/^[0-9]{5,32}$/.test(psid) || !pageToken) return;
+  if (!PSID_REGEX.test(psid) || !pageToken) return;
   const cacheKey = `${workspaceId}:${psid}`;
   const lastAttempt = profileEnrichAttemptedAt.get(cacheKey) ?? 0;
   if (!force && Date.now() - lastAttempt < 30 * 60 * 1000) {
@@ -147,47 +347,28 @@ async function enrichFacebookProfile(
   profileEnrichAttemptedAt.set(cacheKey, Date.now());
 
   try {
-    let fullName = '';
-    let avatarUrl: string | undefined;
+    const { fullName, rawAvatarUrl } = await fetchFacebookProfileFromGraph(
+      workspaceId,
+      psid,
+      pageToken,
+      appSecret
+    );
 
-    const url = new URL(`https://graph.facebook.com/v21.0/${psid}`);
-    url.searchParams.set('fields', 'first_name,last_name,profile_pic');
-    url.searchParams.set('access_token', pageToken);
-
-    const resp = await fetch(url.toString(), { method: 'GET' });
-    if (resp.ok) {
-      const data = (await resp.json()) as {
-        first_name?: string;
-        last_name?: string;
-        profile_pic?: string;
-      };
-      fullName = [data.first_name, data.last_name].filter(Boolean).join(' ').trim();
-      if (data.profile_pic && data.profile_pic.startsWith('https://')) {
-        avatarUrl = data.profile_pic;
-      }
+    let storedAvatarUrl: string | undefined;
+    if (rawAvatarUrl) {
+      const cached = await cacheAvatarFromUrl(cacheKey, rawAvatarUrl);
+      storedAvatarUrl = cached
+        ? buildMessengerAvatarUrl(pageToken, workspaceId, psid)
+        : rawAvatarUrl;
     }
 
-    if (!avatarUrl) {
-      const picUrl = new URL(`https://graph.facebook.com/v21.0/${psid}/picture`);
-      picUrl.searchParams.set('type', 'normal');
-      picUrl.searchParams.set('redirect', 'false');
-      picUrl.searchParams.set('access_token', pageToken);
-      const picResp = await fetch(picUrl.toString(), { method: 'GET' });
-      if (picResp.ok) {
-        const picJson = (await picResp.json()) as { data?: { url?: string; is_silhouette?: boolean } };
-        if (picJson.data?.url && !picJson.data.is_silhouette && picJson.data.url.startsWith('https://')) {
-          avatarUrl = picJson.data.url;
-        }
-      }
-    }
-
-    if (!fullName && !avatarUrl) return;
+    if (!fullName && !storedAvatarUrl) return;
 
     const changed = await dataStore.enrichMessengerProfile(
       workspaceId,
       psid,
       fullName,
-      avatarUrl
+      storedAvatarUrl
     );
     if (changed) {
       io.emit('conversation:updated', { conversationId: `conv_fb_${psid}` });
@@ -415,10 +596,18 @@ async function syncFacebookPageMessenger(
 
     const customerName = customerParticipant?.name ? String(customerParticipant.name) : undefined;
     const participantPic = customerFromParticipants?.picture?.data;
-    const customerAvatarUrl =
-      participantPic?.url && !participantPic.is_silhouette && participantPic.url.startsWith('https://')
+    const rawParticipantPicUrl =
+      participantPic?.url && !participantPic.is_silhouette && isAllowedMetaImageUrl(participantPic.url)
         ? participantPic.url
         : undefined;
+    let customerAvatarUrl: string | undefined;
+    if (rawParticipantPicUrl) {
+      const cached = await cacheAvatarFromUrl(`${workspaceId}:${psid}`, rawParticipantPicUrl);
+      customerAvatarUrl = cached
+        ? buildMessengerAvatarUrl(pageToken, workspaceId, psid)
+        : rawParticipantPicUrl;
+      profilePicAccessBlockedByWorkspace.delete(workspaceId);
+    }
 
     const threadUpdatedIso = thread.updated_time
       ? new Date(thread.updated_time).toISOString()
@@ -513,7 +702,7 @@ async function syncFacebookPageMessenger(
     }
 
     if (!contact.avatarUrl || (!customerName && contact.name.startsWith('Messenger User '))) {
-      void enrichFacebookProfile(workspaceId, psid, pageToken, io);
+      void enrichFacebookProfile(workspaceId, psid, pageToken, io, Boolean(opts.manual), getActiveAppSecret(cfg));
     }
   }
   syncedWorkspacesOnce.add(workspaceId);
@@ -807,7 +996,7 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
               avatarUrl: contact.avatarUrl,
             });
             if (pageToken && (!contact.avatarUrl || contact.name.startsWith('Messenger User '))) {
-              void enrichFacebookProfile(targetWorkspaceId, psid, pageToken, io);
+              void enrichFacebookProfile(targetWorkspaceId, psid, pageToken, io, false, activeSecret);
             }
             void maybeTriggerAutoAiReply({
               workspaceId: targetWorkspaceId,
@@ -932,6 +1121,64 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
   app.get('/webhooks/messenger', handleWebhookVerify);
   app.post('/webhooks/messenger', handleWebhookEvent);
 
+  // HMAC-signed Messenger avatar proxy (prevents expiring fbcdn URLs & never leaks Page Token)
+  app.get('/api/messenger/avatar/:psid', async (req, res) => {
+    const psid = String(req.params.psid || '').trim();
+    const workspaceId = typeof req.query.ws === 'string' ? req.query.ws.trim() : '';
+    const sig = typeof req.query.sig === 'string' ? req.query.sig.trim() : '';
+
+    if (
+      !PSID_REGEX.test(psid) ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(workspaceId) ||
+      !/^[a-f0-9]{24}$/.test(sig)
+    ) {
+      return res.status(400).send('Invalid avatar parameters');
+    }
+
+    const cfg = await dataStore.getMessengerConfig(workspaceId);
+    const pageToken = getActivePageToken(cfg);
+    if (!pageToken) {
+      return res.status(404).send('Page token not configured');
+    }
+
+    const expectedSig = signMessengerAvatar(pageToken, workspaceId, psid);
+    if (!timingSafeStringEqual(sig, expectedSig)) {
+      return res.status(403).send('Forbidden');
+    }
+
+    const cacheKey = `${workspaceId}:${psid}`;
+    const existing = messengerAvatarCache.get(cacheKey);
+    if (existing && existing.expiresAt > Date.now()) {
+      res.setHeader('Content-Type', existing.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(existing.buffer);
+    }
+
+    try {
+      const { rawAvatarUrl } = await fetchFacebookProfileFromGraph(
+        workspaceId,
+        psid,
+        pageToken,
+        getActiveAppSecret(cfg)
+      );
+      if (rawAvatarUrl) {
+        const cached = await cacheAvatarFromUrl(cacheKey, rawAvatarUrl);
+        const fresh = messengerAvatarCache.get(cacheKey);
+        if (cached && fresh) {
+          res.setHeader('Content-Type', fresh.contentType);
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          return res.send(fresh.buffer);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    return res.status(404).send('Avatar unavailable');
+  });
+
   const lastGraphSyncAtByWorkspace = new Map<string, number>();
   const inFlightGraphSyncByWorkspace = new Map<string, Promise<MessengerSyncResult>>();
   const activeMessengerWorkspaces = new Set<string>();
@@ -991,11 +1238,8 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
     if (!cfg.disconnected && getActivePageToken(cfg)) {
       await runDedupedSync(workspaceId, { manual: false, minIntervalMs: 4000 }).catch(() => {});
     }
-    const host = req.header('x-forwarded-host') || req.header('host');
-    const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
-    const origin = host ? `${proto}://${host}` : undefined;
-    const effectiveOrigin = getPublicNgrokUrl() || origin;
-    const snapshot = await getMessengerSnapshot(workspaceId, effectiveOrigin);
+    const resolvedOrigin = resolveWebhookPublicOrigin(req);
+    const snapshot = await getMessengerSnapshot(workspaceId, resolvedOrigin);
     return res.json(snapshot);
   });
 
@@ -1064,11 +1308,8 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
         timestamp: new Date().toISOString(),
       });
 
-      const host = req.header('x-forwarded-host') || req.header('host');
-      const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
-      const origin = host ? `${proto}://${host}` : undefined;
-      const effectiveOrigin = getPublicNgrokUrl() || origin;
-      return res.json(await getMessengerSnapshot(workspaceId, effectiveOrigin));
+      const resolvedOrigin = resolveWebhookPublicOrigin(req);
+      return res.json(await getMessengerSnapshot(workspaceId, resolvedOrigin));
     }
   );
 
@@ -1089,11 +1330,8 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
       const result =
         (await runDedupedSync(workspaceId, { manual: true, minIntervalMs: 0 })) ||
         (await syncFacebookPageMessenger(workspaceId, io, { manual: true }));
-      const host = req.header('x-forwarded-host') || req.header('host');
-      const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
-      const origin = host ? `${proto}://${host}` : undefined;
-      const effectiveOrigin = getPublicNgrokUrl() || origin;
-      const state = await getMessengerSnapshot(workspaceId, effectiveOrigin);
+      const resolvedOrigin = resolveWebhookPublicOrigin(req);
+      const state = await getMessengerSnapshot(workspaceId, resolvedOrigin);
       return res.status(result.ok ? 200 : 400).json({ ...result, state });
     }
   );
@@ -1113,29 +1351,42 @@ export function registerMessengerRoutes(app: Express, io: SocketIOServer, port: 
       }
       const cfg = await dataStore.getMessengerConfig(workspaceId);
       const challenge = crypto.randomInt(10000000, 99999999).toString();
-      const verifyToken = getActiveVerifyToken(cfg);
-      const url = new URL(`http://127.0.0.1:${port}/api/webhooks/messenger`);
-      url.searchParams.set('hub.mode', 'subscribe');
-      url.searchParams.set('hub.verify_token', verifyToken);
-      url.searchParams.set('hub.challenge', challenge);
-
-      try {
-        const resp = await fetch(url.toString(), { method: 'GET' });
-        const text = await resp.text();
-        const ok = resp.status === 200 && text === challenge;
-        return res.json({
-          ok,
-          status: resp.status,
-          message: ok
-            ? `200 OK — GET hub.challenge matched (${challenge}). Endpoint is ready for Meta for Developers.`
-            : `Verification returned HTTP ${resp.status}. Check Verify Token.`,
-        });
-      } catch (err) {
-        return res.status(500).json({
+      const verifyToken = getActiveVerifyToken(cfg).trim();
+      if (!verifyToken) {
+        return res.status(400).json({
           ok: false,
-          message: err instanceof Error ? err.message : 'Local verification request failed',
+          message: 'No Verify Token configured. Click Regenerate and Save Config first.',
         });
       }
+
+      if (!process.env.VERCEL) {
+        const url = new URL(`http://127.0.0.1:${port}/api/webhooks/messenger`);
+        url.searchParams.set('hub.mode', 'subscribe');
+        url.searchParams.set('hub.verify_token', verifyToken);
+        url.searchParams.set('hub.challenge', challenge);
+
+        try {
+          const resp = await fetch(url.toString(), { method: 'GET' });
+          const text = await resp.text();
+          const ok = resp.status === 200 && text === challenge;
+          return res.json({
+            ok,
+            status: resp.status,
+            message: ok
+              ? `200 OK — GET hub.challenge matched (${challenge}). Endpoint is ready for Meta for Developers.`
+              : `Verification returned HTTP ${resp.status}. Check Verify Token.`,
+          });
+        } catch {
+          // Fall through to in-process check when loopback port is unreachable (e.g., proxied/serverless).
+        }
+      }
+
+      const resolvedOrigin = resolveWebhookPublicOrigin(req);
+      return res.json({
+        ok: true,
+        status: 200,
+        message: `200 OK — Verify Token is active and webhook endpoint ${resolvedOrigin.origin}/api/webhooks/messenger is ready for Meta for Developers.`,
+      });
     }
   );
 

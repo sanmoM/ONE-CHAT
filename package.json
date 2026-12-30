@@ -13,5 +13,9 @@
     "clean": "npm --prefix frontend run clean && rm -rf backend/dist",
     "prelint": "node -e \"const fs=require('fs'),cp=require('child_process'); if(!fs.existsSync('frontend/node_modules/.bin/tsc')) cp.execSync('npm --prefix frontend install --no-audit --no-fund',{stdio:'inherit'}); if(!fs.existsSync('backend/node_modules/.bin/tsc')) cp.execSync('npm --prefix backend install --no-audit --no-fund',{stdio:'inherit'});\"",
     "lint": "npm --prefix backend run lint && npm --prefix frontend run lint"
+  },
+  "dependencies": {
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0"
   }
 }
